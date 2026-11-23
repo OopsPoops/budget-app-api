@@ -26,10 +26,10 @@ Python 3.11+, aiogram 3 (webhook), aiohttp. Данные — только из A
 | `BOT_TOKEN` | да | токен от @BotFather |
 | `ALLOWED_USERS` | да | Telegram ID через запятую, например `123456789,987654321`. Для одного — просто ID. Совместимо с `OWNER_ID` |
 | `CHANNEL_ID` | да | `@username` канала или `-100xxxxxxxxxx` |
-| `KINOPOISK_API_TOKEN` | да | ключ Kinopoisk API Unofficial (выдаёт их TG-бот) |
-| `WEBHOOK_URL` | да | публичный URL сервиса без слэша в конце, напр. `https://kinobot.onrender.com` |
-| `WEBHOOK_PATH` | нет | путь webhook, по умолчанию `/telegram/webhook` |
-| `WEBHOOK_SECRET` | нет | секретный токен webhook (заголовок `X-Telegram-Bot-Api-Secret-Token`) |
+| `KINOPOISK_API_TOKEN` | да | ключ с [kinopoiskapiunofficial.tech](https://kinopoiskapiunofficial.tech) (регистрация → API-KEY в профиле; 500 запр/сутки бесплатно) |
+| `WEBHOOK_URL` | нет* | только для отдельного webhook-деплоя; в общем сервисе не нужен |
+| `WEBHOOK_PATH` | нет | путь webhook (по умолчанию `/telegram/webhook`) |
+| `WEBHOOK_SECRET` | нет | секретный токен webhook |
 | `PORT` | нет | Render задаёт сам; локально по умолчанию `10000` |
 | `KP_TIMEOUT` | нет | таймаут запросов к API, сек (по умолчанию 15) |
 
@@ -48,17 +48,26 @@ WEBHOOK_URL=https://<твой-ngrok или публичный url> python -m kin
 
 Проверка: `curl http://localhost:10000/health` → `{"ok": true}`.
 
-## Деплой на Render (новый отдельный сервис)
+## Деплой на Render — внутри существующего сервиса бюджета
 
-1. **Render Dashboard → New → Web Service** → тот же репозиторий `OopsPoops/budget-app-api`.
-2. **Name:** например `kinopoisk-bot`.
-3. **Root Directory:** оставить пустым (код в корне репо, подпапка `kinobot/`).
-4. **Build Command:** `pip install -r kinobot/requirements.txt`
-5. **Start Command:** `python -m kinobot.main`
-6. **Health Check Path:** `/health`
-7. **Environment** — добавь все переменные из таблицы выше.
-   - `WEBHOOK_URL` = `https://<имя-сервиса>.onrender.com` (URL появится после первого деплоя).
-8. Deploy. После поднятия сервис сам вызовет `setWebhook` на `WEBHOOK_URL + WEBHOOK_PATH`.
+Бот работает в том же процессе, что и `app.py` (один сервис, один порт,
+бесплатный тариф не тратится на второй инстанс):
+
+- `app.py` при старте проверяет `BOT_TOKEN` и запускает polling в фоновом потоке.
+- **Ничего в Build/Start менять не нужно**: `pip install -r requirements.txt`, `gunicorn app:app`.
+- В **Environment** того же сервиса добавь переменные бота из таблицы ниже.
+  - `WEBHOOK_URL` для этого режима **не нужен** (polling, не webhook).
+- ⚠️ Держи gunicorn с **одним воркером** (по умолчанию так и есть) — иначе
+  несколько потоков polling будут конфликтовать.
+- ⚠️ Render free засыпает без входящих запросов. Поставь **UptimeRobot**
+  (бесплатно): HTTP(s) monitor → `https://<сервис>.onrender.com/health`,
+  интервал 5 минут — сервис не будет спать и бот останется на связи.
+
+### Альтернатива: отдельный сервис с webhook
+
+Если позже захочешь отдельный инстанс — `main.py` поднимает aiohttp с webhook
+и `/health`. Тогда: Root Directory пустой, Build `pip install -r kinobot/requirements.txt`,
+Start `python -m kinobot.main`, env + `WEBHOOK_URL=https://<имя>.onrender.com`.
 
 ## Подготовка Telegram-части
 
@@ -66,7 +75,7 @@ WEBHOOK_URL=https://<твой-ngrok или публичный url> python -m kin
 2. Создай канал, добавь бота **администратором** с правом «Публикация сообщений».
 3. `CHANNEL_ID`: для публичного канала — `@имя`; для приватного — числовой ID (`-100...`, узнать через @userinfobot или Telethon).
 4. Свой Telegram ID — через @userinfobot; добавь в `ALLOWED_USERS`.
-5. `KINOPOISK_API_TOKEN`: напиши боту [@kinopoiskapiunofficial_bot](https://t.me/kinopoiskapiunofficial_bot) в Telegram — он выдаст ключ (бесплатно 500 запросов/сутки).
+5. `KINOPOISK_API_TOKEN`: зарегистрируйся на [kinopoiskapiunofficial.tech](https://kinopoiskapiunofficial.tech), подтверди email и скопируй API-KEY со страницы профиля.
 
 ## Сценарии
 

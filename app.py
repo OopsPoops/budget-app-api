@@ -1928,3 +1928,20 @@ def handle_error(error):
         return _json_error(error.description, error.code or 500)
     app.logger.exception("Budget API error")
     return _json_error("Внутренняя ошибка сервера", 500)
+
+
+# ======================= Telegram-бот kinobot =======================
+# Если заданы переменные бота (BOT_TOKEN и др.), он работает в том же процессе
+# в фоновом потоке (polling). Отдельный сервис и webhook не нужны.
+# ВАЖНО: не поднимай gunicorn с несколькими воркерами — polling должен быть один.
+def _start_kinobot():
+    if not os.getenv("BOT_TOKEN", "").strip():
+        return
+    try:
+        from kinobot.runner import start_polling_thread
+        start_polling_thread()
+    except Exception:
+        app.logger.exception("kinobot: не удалось запустить бота")
+
+
+_start_kinobot()

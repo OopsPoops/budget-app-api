@@ -7,3 +7,6 @@ itsdangerous>=2.2,<3
 gunicorn>=22.0.0
 google-auth>=2.30,<3
 google-api-python-client>=2.130,<3
+# kinobot (Telegram-бот в том же процессе)
+aiogram>=3.13,<4
+aiohttp>=3.9,<4
