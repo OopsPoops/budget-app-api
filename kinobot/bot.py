@@ -1,0 +1,184 @@
+"""Хендлеры бота: поиск фильма/сериала и публикация карточки в канал."""
+import logging
+import time
+from typing import Optional
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandStart
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from . import cards
+from .config import ALLOWED_USERS, CHANNEL_ID
+from .kinopoisk import (
+    FilmInfo, KinopoiskClient, KinopoiskError, RateLimitError,
+    SearchHit, parse_kinopoisk_link,
+)
+
+log = logging.getLogger(__name__)
+router = Router()
+
+# Состояние в памяти: дедупликация опубликованного и ожидающие варианты выбора.
+# При перезапуске очищается — для личного бота это приемлемо.
+POSTED_IDS: set[int] = set()
+PENDING: dict[int, tuple[float, list[SearchHit]]] = {}
+PENDING_TTL = 600          # секунд, сколько помним варианты выбора
+MIN_INTERVAL = 1.5         # антиспам: минимальная пауза между запросами, сек
+_last_request: dict[int, float] = {}
+
+_client: Optional[KinopoiskClient] = None
+
+
+def init(client: KinopoiskClient):
+    global _client
+    _client = client
+
+
+def _allowed(user_id: int) -> bool:
+    return user_id in ALLOWED_USERS
+
+
+def _throttled(user_id: int) -> bool:
+    now = time.monotonic()
+    if now - _last_request.get(user_id, 0) < MIN_INTERVAL:
+        return True
+    _last_request[user_id] = now
+    return False
+
+
+async def _reply(message: Message, text: str):
+    await message.answer(text)
+
+
+async def _publish(info: FilmInfo) -> Optional[int]:
+    """Публикует карточку в канал. Возвращает id сообщения или None."""
+    text = cards.film_card_text(info)
+    markup = None
+    btn = cards.kp_button(info)
+    if btn:
+        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(**btn)]])
+    if info.poster_url:
+        try:
+            msg = await _client_bot.send_photo(
+                chat_id=CHANNEL_ID, photo=info.poster_url,
+                caption=text, parse_mode="HTML", reply_markup=markup,
+            )
+            return msg.message_id
+        except Exception as e:
+            log.warning("Не удалось отправить постер, шлём текст: %s", e)
+    msg = await _client_bot.send_message(
+        chat_id=CHANNEL_ID, text=text, parse_mode="HTML", reply_markup=markup,
+    )
+    return msg.message_id
+
+
+_client_bot: Optional[Bot] = None
+
+
+def init_bot(bot: Bot):
+    global _client_bot
+    _client_bot = bot
+
+
+async def _handle_film(message: Message, film_id: int):
+    info = await _client.get_film(film_id)
+    if not info:
+        await _reply(message, "😕 Кинопоиск ничего не нашёл по этой ссылке — возможно, страница удалена или id неверный.")
+        return
+    if info.film_id in POSTED_IDS:
+        await _reply(message, f"↩️ «{info.name}» уже публиковался в канале — повторно не отправляю.")
+        return
+    try:
+        await _publish(info)
+    except TelegramAPIError as e:
+        log.warning("Не удалось опубликовать в канал: %s", e)
+        await _reply(message, "🚫 Не смог опубликовать в канал — проверь, что бот добавлен в канал как администратор с правом публикации.")
+        return
+    POSTED_IDS.add(info.film_id)
+    await _reply(message, f"✅ Опубликовано в канале: {info.name}")
+
+
+async def _handle_search(message: Message, keyword: str):
+    hits = await _client.search_films(keyword)
+    if not hits:
+        await _reply(message, "🔍 Ничего не нашлось. Попробуй другое название или ссылку на Кинопоиск.")
+        return
+    if len(hits) == 1:
+        await _handle_film(message, hits[0].film_id)
+        return
+    PENDING[message.from_user.id] = (time.monotonic(), hits)
+    buttons = [
+        [InlineKeyboardButton(
+            text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
+            callback_data=f"kp:{i - 1}",
+        )]
+        for i, h in enumerate(hits)
+    ]
+    await message.answer(
+        cards.search_list_text(hits),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
+
+
+@router.message(CommandStart())
+@router.message(Command("help"))
+async def cmd_help(message: Message):
+    if not _allowed(message.from_user.id):
+        return
+    await _reply(message,
+        "Привет! Отправь название фильма/сериала или ссылку на Кинопоиск — "
+        "я найду карточку и опубликую её в канале.")
+
+
+@router.message(F.text)
+async def on_text(message: Message):
+    user_id = message.from_user.id
+    if not _allowed(user_id):
+        return  # чужие сообщения игнорируем молча
+    text = message.text.strip()
+    if not text:
+        return
+    if _throttled(user_id):
+        await _reply(message, "⏳ Секунду, не спеши 🙂")
+        return
+    try:
+        film_id = parse_kinopoisk_link(text)
+        if film_id:
+            await _handle_film(message, film_id)
+        else:
+            await _handle_search(message, text)
+    except RateLimitError:
+        await _reply(message, "🚦 Кинопоиск ограничил запросы — попробуй через минуту.")
+    except KinopoiskError as e:
+        log.warning("Ошибка Кинопоиска: %s", e)
+        await _reply(message, "⚠️ Не удалось получить данные из Кинопоиска. Попробуй позже.")
+    except Exception:
+        log.exception("Неожиданная ошибка в on_text")
+        await _reply(message, "⚠️ Что-то пошло не так. Попробуй ещё раз.")
+
+
+@router.callback_query(F.data.startswith("kp:"))
+async def on_pick(call: CallbackQuery):
+    user_id = call.from_user.id
+    if not _allowed(user_id):
+        await call.answer()
+        return
+    pending = PENDING.get(user_id)
+    if not pending or time.monotonic() - pending[0] > PENDING_TTL:
+        await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
+        return
+    idx = int(call.data.split(":", 1)[1])
+    hits = pending[1]
+    if idx < 0 or idx >= len(hits):
+        await call.answer("Неверный выбор", show_alert=True)
+        return
+    PENDING.pop(user_id, None)
+    await call.answer()
+    try:
+        await _handle_film(call.message, hits[idx].film_id)
+    except KinopoiskError as e:
+        log.warning("Ошибка Кинопоиска: %s", e)
+        await call.message.answer("⚠️ Не удалось получить данные из Кинопоиска. Попробуй позже.")
+    except Exception:
+        log.exception("Неожиданная ошибка в on_pick")
+        await call.message.answer("⚠️ Что-то пошло не так. Попробуй ещё раз.")

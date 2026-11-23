@@ -1,0 +1,46 @@
+"""Форматирование карточек фильма/сериала для публикации в канал."""
+from html import escape
+
+from .kinopoisk import FilmInfo, SearchHit, _fmt_date
+
+KIND_TITLE = {"film": "Фильм", "serial": "Сериал"}
+KIND_ICON = {"film": "🎬", "serial": "📺"}
+KIND_TAG = {"film": "Фильм", "serial": "Сериал"}
+
+
+def search_list_text(hits: list[SearchHit]) -> str:
+    lines = ["🔎 Нашёл несколько вариантов — выбери нужный:"]
+    for i, h in enumerate(hits, 1):
+        year = f" ({h.year})" if h.year else ""
+        rating = f" ⭐{h.rating:.1f}" if h.rating else ""
+        lines.append(f"{i}. {h.name}{year}{rating}")
+    return "\n".join(lines)
+
+
+def film_card_text(info: FilmInfo) -> str:
+    """Текст карточки. Поля без данных не показываем — ничего не выдумываем."""
+    kind = info.kind if info.kind in KIND_TITLE else "film"
+    lines = [f"{KIND_ICON[kind]} <b>#{KIND_TAG[kind]}</b>"]
+    lines.append(f"<b>{escape(info.name)}</b>")
+    if info.original_name and info.original_name != info.name:
+        lines.append(f"<i>{escape(info.original_name)}</i>")
+    if info.year:
+        lines.append(f"Год выпуска: {info.year}")
+    if kind == "film" and info.premiere_date:
+        lines.append(f"Дата выхода: {_fmt_date(info.premiere_date)}")
+    if info.status:
+        lines.append(f"Статус: {info.status}")
+    if info.next_episode_date:
+        lines.append(f"Следующая серия: {_fmt_date(info.next_episode_date)}")
+    if info.rating is not None:
+        lines.append(f"Рейтинг Кинопоиска: ⭐ {info.rating:.1f}")
+    if info.web_url:
+        lines.append(f'🔗 <a href="{escape(info.web_url)}">Кинопоиск</a>')
+    return "\n".join(lines)
+
+
+def kp_button(info: FilmInfo):
+    """Inline-кнопка со ссылкой на Кинопоиск (если URL есть)."""
+    if not info.web_url:
+        return None
+    return {"text": "🔗 Кинопоиск", "url": info.web_url}

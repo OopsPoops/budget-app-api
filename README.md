@@ -20,3 +20,7 @@
 | `BUDGET_SECRET_KEY` | ключ подписи сессий, минимум 32 символа |
 | `FRONTEND_ORIGIN` | origin публичного сайта (по умолчанию `https://oopspoops.github.io`) |
 | `TRUSTED_PROXY_HOPS` | число прокси перед приложением (по умолчанию 1) |
+
+## kinobot/
+
+Telegram-бот «Кинопоиск → канал» (aiogram 3, webhook) — отдельный сервис на Render из того же репозитория. Своя инструкция и переменные: [kinobot/README.md](kinobot/README.md).

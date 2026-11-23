@@ -1,0 +1,207 @@
+"""Клиент Kinopoisk API Unofficial (https://kinopoiskapiunofficial.tech).
+
+Изолирован от бота: вся работа с источником данных живёт здесь.
+Чтобы сменить источник — достаточно переписать этот модуль, интерфейс
+функций (search_films / get_film / get_next_episode_date / get_premiere_date)
+оставить прежним.
+"""
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+import aiohttp
+
+log = logging.getLogger(__name__)
+
+BASE_URL = "https://kinopoiskapiunofficial.tech"
+MOSCOW = ZoneInfo("Europe/Moscow")
+
+# Сколько вариантов показываем при неоднозначном поиске
+SEARCH_PAGE_SIZE = 5
+
+
+class KinopoiskError(Exception):
+    """Ошибка обращения к API Кинопоиска. Текст — для лога, пользователю
+    показывается общий дружелюбный текст из bot.py."""
+
+
+class RateLimitError(KinopoiskError):
+    pass
+
+
+@dataclass
+class SearchHit:
+    film_id: int
+    name: str
+    year: Optional[int]
+    kind: str            # "film" | "serial" | "other"
+    rating: Optional[float]
+    poster_url: Optional[str]
+
+
+@dataclass
+class FilmInfo:
+    film_id: int
+    name: str
+    original_name: Optional[str]
+    year: Optional[int]
+    kind: str                       # "film" | "serial"
+    status: Optional[str]           # "Выходит" | "Завершён" | None
+    rating: Optional[float]
+    web_url: Optional[str]
+    poster_url: Optional[str]
+    premiere_date: Optional[date]   # дата выхода фильма
+    next_episode_date: Optional[date]  # ближайшая будущая серия
+    extra: dict = field(default_factory=dict)
+
+
+def _kind(film_type: Optional[str], serial: Optional[bool]) -> str:
+    t = (film_type or "").upper()
+    if t in {"TV_SERIES", "MINI_SERIES", "TV_SHOW"} or serial:
+        return "serial"
+    if t in {"FILM", "VIDEO"}:
+        return "film"
+    return "other"
+
+
+def _parse_date(value) -> Optional[date]:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _fmt_date(d: Optional[date]) -> Optional[str]:
+    return d.strftime("%d.%m.%Y") if d else None
+
+
+class KinopoiskClient:
+    def __init__(self, token: str, timeout: float = 15):
+        self._headers = {"X-API-KEY": token, "Accept": "application/json"}
+        self._timeout = aiohttp.ClientTimeout(total=timeout)
+
+    async def _get(self, path: str, params: Optional[dict] = None):
+        url = BASE_URL + path
+        try:
+            async with aiohttp.ClientSession(timeout=self._timeout) as session:
+                async with session.get(url, headers=self._headers, params=params) as resp:
+                    if resp.status == 401:
+                        raise KinopoiskError("Неверный ключ Кинопоиска (401)")
+                    if resp.status == 402:
+                        raise KinopoiskError("Исчерпан лимит запросов Кинопоиска (402)")
+                    if resp.status == 429:
+                        raise RateLimitError("Слишком много запросов к Кинопоиску (429)")
+                    if resp.status == 404:
+                        return None
+                    if resp.status != 200:
+                        raise KinopoiskError(f"Кинопоиск ответил {resp.status}")
+                    return await resp.json(content_type=None)
+        except aiohttp.ClientError as e:
+            raise KinopoiskError(f"Сеть: {e}") from e
+
+    # ---------- поиск ----------
+    async def search_films(self, keyword: str) -> list[SearchHit]:
+        data = await self._get(
+            "/api/v2.1/films/search-by-keyword",
+            params={"keyword": keyword, "page": 1},
+        )
+        films = (data or {}).get("films") or []
+        hits = []
+        for f in films[:SEARCH_PAGE_SIZE]:
+            fid = f.get("filmId")
+            name = f.get("nameRu") or f.get("nameEn")
+            if not fid or not name:
+                continue
+            hits.append(SearchHit(
+                film_id=int(fid),
+                name=name,
+                year=f.get("year"),
+                kind=_kind(f.get("type"), None),
+                rating=f.get("rating"),
+                poster_url=f.get("posterUrlPreview") or f.get("posterUrl"),
+            ))
+        return hits
+
+    # ---------- детали ----------
+    async def get_film(self, film_id: int) -> Optional[FilmInfo]:
+        data = await self._get(f"/api/v2.2/films/{film_id}")
+        if not data:
+            return None
+        kind = _kind(data.get("type"), data.get("serial"))
+        try:
+            rating = float(data.get("ratingKinopoisk"))
+        except (TypeError, ValueError):
+            rating = None
+        info = FilmInfo(
+            film_id=int(data.get("kinopoiskId") or film_id),
+            name=data.get("nameRu") or data.get("nameOriginal") or data.get("nameEn") or "Без названия",
+            original_name=data.get("nameOriginal") or data.get("nameEn"),
+            year=data.get("year"),
+            kind=kind,
+            status=self._status(kind, data.get("completed"), data.get("productionStatus")),
+            rating=rating,
+            web_url=data.get("webUrl"),
+            poster_url=data.get("posterUrl"),
+            premiere_date=None,
+            next_episode_date=None,
+        )
+        if kind == "film":
+            info.premiere_date = await self._premiere_date(film_id)
+        elif kind == "serial":
+            info.next_episode_date = await self._next_episode_date(film_id)
+        return info
+
+    @staticmethod
+    def _status(kind: str, completed, production_status) -> Optional[str]:
+        if kind != "serial":
+            return None
+        if completed:
+            return "Завершён"
+        if production_status == "COMPLETED":
+            return "Завершён"
+        return "Выходит"
+
+    async def _premiere_date(self, film_id: int) -> Optional[date]:
+        """Дата выхода фильма — из дистрибуций (тип PREMIERE/WORLD_PREMIER)."""
+        data = await self._get(f"/api/v2.2/films/{film_id}/distributions")
+        items = (data or {}).get("items") or []
+        dates = []
+        for d in items:
+            if d.get("type") in {"PREMIERE", "WORLD_PREMIER"}:
+                parsed = _parse_date(d.get("date"))
+                if parsed:
+                    dates.append(parsed)
+        return min(dates) if dates else None
+
+    async def _next_episode_date(self, film_id: int) -> Optional[date]:
+        """Ближайшая дата выхода серии не раньше сегодня (по Москве)."""
+        data = await self._get(f"/api/v2.2/films/{film_id}/seasons")
+        today = datetime.now(MOSCOW).date()
+        dates = []
+        for season in (data or {}).get("items") or []:
+            for ep in season.get("episodes") or []:
+                parsed = _parse_date(ep.get("releaseDate"))
+                if parsed and parsed >= today:
+                    dates.append(parsed)
+        return min(dates) if dates else None
+
+
+# ---------- разбор ссылки на Кинопоиск ----------
+# kinopoisk.ru/film/301/ , kinopoisk.ru/serial/12345/ , с локалью /en/film/301/
+KP_ID_RE = re.compile(r"kinopoisk\.[a-z.]+/(?:[a-z]{2}/)?(film|serial)s?/(\d+)", re.I)
+# старые ссылки вида index.php?filmId=123
+KP_FILMID_RE = re.compile(r"[?&]filmId=(\d+)", re.I)
+
+
+def parse_kinopoisk_link(text: str) -> Optional[int]:
+    """Достаёт kinopoisk id из ссылки на фильм/сериал."""
+    m = KP_ID_RE.search(text or "")
+    if m:
+        return int(m.group(2))
+    m = KP_FILMID_RE.search(text or "")
+    return int(m.group(1)) if m else None
