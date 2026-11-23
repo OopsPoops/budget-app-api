@@ -4,6 +4,15 @@
 находит карточку через [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech)
 и публикует её с постером в твой Telegram-канал.
 
+## Ключи и регистрация
+
+| Что | Где взять |
+|---|---|
+| `BOT_TOKEN` | @BotFather → `/newbot` |
+| `KINOPOISK_API_TOKEN` | [kinopoiskapiunofficial.tech](https://kinopoiskapiunofficial.tech) → регистрация → подтверждение по email → API-KEY в профиле (500 запр/сутки бесплатно) |
+| `CHANNEL_ID` | `@имя` публичного канала или `-100...` приватного (см. «Подготовка Telegram-части») |
+| `ALLOWED_USERS` | свой ID через @userinfobot |
+
 ## Стек
 
 Python 3.11+, aiogram 3 (webhook), aiohttp. Данные — только из API Кинопоиска,
