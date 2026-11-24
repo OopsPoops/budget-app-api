@@ -202,6 +202,8 @@ class KinopoiskClient:
             info.next_episode_date = self._next_episode(seasons)
         try:
             info.watch_platforms = await self._external_sources(film_id)
+            log.info("kinopoisk: platforms для %s → %s", film_id,
+                     [(p["platform"], p["url"]) for p in info.watch_platforms])
         except KinopoiskError as e:
             log.info("external_sources недоступен для %s: %s", film_id, e)
         return info
