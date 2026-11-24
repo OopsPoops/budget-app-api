@@ -31,7 +31,7 @@ MIN_INTERVAL = 1.5         # антиспам: минимальная пауза
 _last_request: dict[int, float] = {}
 
 _client: Optional[KinopoiskClient] = None
-NO_POSTER = Path(__file__).parent / "assets" / "no_poster.png"
+NO_POSTER = Path(__file__).parent / "assets" / "no_poster.jpg"
 
 
 def init(client: KinopoiskClient):
