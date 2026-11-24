@@ -39,6 +39,13 @@ async def _poll():
 
 def start_polling_thread():
     """Запускает polling в daemon-потоке. Безопасно вызывать при импорте app.py."""
+    # В процессе gunicorn root-логгер без handler'ов — настраиваем вывод в stdout,
+    # иначе сообщения kinobot не попадут в логи Render.
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
     def run():
         try:
             asyncio.run(_poll())
@@ -47,4 +54,4 @@ def start_polling_thread():
 
     thread = threading.Thread(target=run, name="kinobot-polling", daemon=True)
     thread.start()
-    log.info(" kinobot: polling запущен в фоне")
+    log.info("kinobot: polling запускается в фоне")
