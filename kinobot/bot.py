@@ -249,10 +249,11 @@ async def on_pick(call: CallbackQuery):
     PENDING.pop(user_id, None)
     await call.answer()
     try:
-        posted = await _handle_film(call.message, hits[idx].film_id)
-        if posted:
-            await _delete_by_id(query_chat_id, query_msg_id)  # запрос пользователя
-            await _delete_quiet(call.message)                 # список вариантов
+        # выбор принят — убираем сообщение со списком в любом случае
+        # (в т.ч. когда фильм уже публиковался и _handle_film вернул None)
+        await _handle_film(call.message, hits[idx].film_id)
+        await _delete_by_id(query_chat_id, query_msg_id)  # запрос пользователя
+        await _delete_quiet(call.message)                 # список вариантов
     except KinopoiskError as e:
         log.warning("Ошибка Кинопоиска: %s", e)
         await call.message.answer("⚠️ Не удалось получить данные из Кинопоиска. Попробуй позже.")
