@@ -117,12 +117,16 @@ class KinopoiskClient:
             name = f.get("nameRu") or f.get("nameEn")
             if not fid or not name:
                 continue
+            try:
+                rating = float(f.get("rating"))
+            except (TypeError, ValueError):
+                rating = None
             hits.append(SearchHit(
                 film_id=int(fid),
                 name=name,
                 year=f.get("year"),
                 kind=_kind(f.get("type"), None),
-                rating=f.get("rating"),
+                rating=rating,
                 poster_url=f.get("posterUrlPreview") or f.get("posterUrl"),
             ))
         return hits
