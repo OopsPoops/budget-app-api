@@ -56,6 +56,8 @@ class FilmInfo:
     poster_url: Optional[str]
     premiere_date: Optional[date]   # дата выхода фильма
     next_episode_date: Optional[date]  # ближайшая будущая серия
+    genres: list = field(default_factory=list)
+    countries: list = field(default_factory=list)
     extra: dict = field(default_factory=dict)
 
 
@@ -155,6 +157,8 @@ class KinopoiskClient:
             rating=rating,
             web_url=data.get("webUrl"),
             poster_url=data.get("posterUrl"),
+            genres=[g.get("genre") for g in (data.get("genres") or []) if g.get("genre")],
+            countries=[c.get("country") for c in (data.get("countries") or []) if c.get("country")],
             premiere_date=None,
             next_episode_date=None,
         )

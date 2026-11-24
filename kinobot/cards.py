@@ -19,13 +19,17 @@ def search_list_text(hits: list[SearchHit]) -> str:
     return "\n".join(lines)
 
 
+def _hashtag(text: str) -> str:
+    return "#" + text.strip().lower().replace(" ", "")
+
+
 def film_card_text(info: FilmInfo) -> str:
     """Текст карточки. Поля без данных не показываем — ничего не выдумываем."""
     kind = info.kind if info.kind in KIND_TITLE else "film"
-    lines = [f"{KIND_ICON[kind]} <b>#{KIND_TAG[kind]}</b>"]
-    lines.append(f"<b>{escape(info.name)}</b>")
-    if info.original_name and info.original_name != info.name:
-        lines.append(f"<i>{escape(info.original_name)}</i>")
+    tags = [_hashtag(KIND_TAG[kind])] + [_hashtag(g) for g in info.genres[:3]]
+    lines = [f"{KIND_ICON[kind]} <b>{' '.join(tags)}</b>"]
+    alt = f" ({escape(info.original_name)})" if info.original_name and info.original_name != info.name else ""
+    lines.append(f"<b>{escape(info.name)}{alt}</b>")
     if info.year:
         lines.append(f"Год выпуска: {info.year}")
     if kind == "film" and info.premiere_date:
