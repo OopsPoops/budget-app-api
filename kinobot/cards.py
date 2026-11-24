@@ -46,15 +46,6 @@ def film_card_text(info: FilmInfo) -> str:
         lines.append(f"Год выпуска: {info.year}")
     if info.countries:
         lines.append(f"Страна: {', '.join(info.countries)}")
-    if info.watch_platforms or info.web_url:
-        # external_sources у Кинопоиска часто неполный (не всегда отдаёт сам
-        # Кинопоиск) — показываем его первым в любом случае: страница-то есть.
-        names = [p["platform"] for p in sorted(info.watch_platforms, key=_platform_key)]
-        if not any("кинопоиск" in n.lower() or "kinopoisk" in n.lower() for n in names):
-            names.insert(0, "Кинопоиск")
-        shown = names[:6]
-        extra = f" и ещё {len(names) - 6}" if len(names) > 6 else ""
-        lines.append(f"Где смотреть: {', '.join(shown)}{extra}")
     if kind == "film":
         if info.premiere_date:
             lines.append(f"Дата выхода: {_fmt_date(info.premiere_date)}")
@@ -74,19 +65,6 @@ def film_card_text(info: FilmInfo) -> str:
     if info.rating is not None:
         lines.append(f"Рейтинг Кинопоиска: ⭐ {info.rating:.1f}")
     return "\n".join(lines)
-
-
-# Порядок платформ «где посмотреть»: сначала Кинопоиск, потом Netflix/Apple TV,
-# остальные — в порядке получения.
-_WATCH_PRIORITY = ("кинопоиск", "kinopoisk", "netflix", "apple tv", "apple")
-
-
-def _platform_key(platform: dict) -> int:
-    name = platform["platform"].lower()
-    for i, kw in enumerate(_WATCH_PRIORITY):
-        if kw in name:
-            return i
-    return len(_WATCH_PRIORITY)
 
 
 def _similar_url(info: FilmInfo) -> Optional[str]:

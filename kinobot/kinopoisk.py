@@ -61,7 +61,6 @@ class FilmInfo:
     episodes_count: Optional[int] = None
     genres: list = field(default_factory=list)
     countries: list = field(default_factory=list)
-    watch_platforms: list = field(default_factory=list)  # [{"platform","url"}]
     extra: dict = field(default_factory=dict)
 
 
@@ -200,12 +199,6 @@ class KinopoiskClient:
             info.seasons_count = len(seasons)
             info.episodes_count = sum(len(s.get("episodes") or []) for s in seasons)
             info.next_episode_date = self._next_episode(seasons)
-        try:
-            info.watch_platforms = await self._external_sources(film_id)
-            log.info("kinopoisk: platforms для %s → %s", film_id,
-                     [(p["platform"], p["url"]) for p in info.watch_platforms])
-        except KinopoiskError as e:
-            log.info("external_sources недоступен для %s: %s", film_id, e)
         return info
 
     @staticmethod
@@ -229,18 +222,6 @@ class KinopoiskClient:
                 if parsed:
                     dates.append(parsed)
         return min(dates) if dates else None
-
-    async def _external_sources(self, film_id: int) -> list:
-        """Площадки, где можно посмотреть (external_sources):
-        [{"platform": "Okko", "url": "..."}, ...] без дублей по имени."""
-        data = await self._get(f"/api/v2.2/films/{film_id}/external_sources")
-        out, seen = [], set()
-        for item in (data or {}).get("items") or []:
-            platform, url = item.get("platform"), item.get("url")
-            if platform and url and platform not in seen:
-                seen.add(platform)
-                out.append({"platform": platform, "url": url})
-        return out
 
     async def _seasons(self, film_id: int) -> list:
         data = await self._get(f"/api/v2.2/films/{film_id}/seasons")
