@@ -2,12 +2,15 @@
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Optional
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+)
 
 from . import cards
 from .config import ALLOWED_USERS, CHANNEL_ID
@@ -28,6 +31,7 @@ MIN_INTERVAL = 1.5         # антиспам: минимальная пауза
 _last_request: dict[int, float] = {}
 
 _client: Optional[KinopoiskClient] = None
+NO_POSTER = Path(__file__).parent / "assets" / "no_poster.png"
 
 
 def init(client: KinopoiskClient):
@@ -58,15 +62,25 @@ async def _publish(info: FilmInfo) -> Optional[int]:
     btn = cards.kp_button(info)
     if btn:
         markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(**btn)]])
+    photo = info.poster_url or FSInputFile(NO_POSTER)
+    try:
+        msg = await _client_bot.send_photo(
+            chat_id=CHANNEL_ID, photo=photo,
+            caption=text, parse_mode="HTML", reply_markup=markup,
+        )
+        return msg.message_id
+    except Exception as e:
+        log.warning("Не удалось отправить постер (%s), пробуем заглушку", e)
     if info.poster_url:
+        # постер был, но не отправился — вешаем свою заглушку
         try:
             msg = await _client_bot.send_photo(
-                chat_id=CHANNEL_ID, photo=info.poster_url,
+                chat_id=CHANNEL_ID, photo=FSInputFile(NO_POSTER),
                 caption=text, parse_mode="HTML", reply_markup=markup,
             )
             return msg.message_id
         except Exception as e:
-            log.warning("Не удалось отправить постер, шлём текст: %s", e)
+            log.warning("Заглушка тоже не отправилась: %s", e)
     msg = await _client_bot.send_message(
         chat_id=CHANNEL_ID, text=text, parse_mode="HTML", reply_markup=markup,
     )

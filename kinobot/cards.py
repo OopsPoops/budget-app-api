@@ -10,7 +10,7 @@ KIND_TAG = {"film": "Фильм", "serial": "Сериал"}
 
 def search_list_text(hits: list[SearchHit]) -> str:
     lines = ["🔎 Нашёл вариант — это то, что нужно?" if len(hits) == 1
-             else "🔎 Нашёл несколько вариантов — выбери нужный:"]
+             else "🔎 Нашёл несколько:"]
     for i, h in enumerate(hits, 1):
         alt = f" ({h.alt_name})" if h.alt_name else ""
         year = f" ({h.year})" if h.year else ""
@@ -49,9 +49,11 @@ def film_card_text(info: FilmInfo) -> str:
         if info.duration_minutes:
             lines.append(f"Длительность: {_fmt_duration(info.duration_minutes)}")
     if kind == "serial":
-        if info.seasons_count:
+        if info.seasons_count and info.episodes_count:
+            lines.append(f"Сезонов: {info.seasons_count} (всего серий {info.episodes_count})")
+        elif info.seasons_count:
             lines.append(f"Сезонов: {info.seasons_count}")
-        if info.episodes_count:
+        elif info.episodes_count:
             lines.append(f"Серий: {info.episodes_count}")
     if info.status:
         lines.append(f"Статус: {info.status}")
