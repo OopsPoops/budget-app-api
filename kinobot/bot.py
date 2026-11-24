@@ -134,7 +134,9 @@ async def cmd_help(message: Message):
 async def on_text(message: Message):
     user_id = message.from_user.id
     if not _allowed(user_id):
-        return  # чужие сообщения игнорируем молча
+        # Чужие сообщения игнорируем, но пишем в лог — для диагностики доступа
+        log.info("kinobot: сообщение от user_id=%s — нет в ALLOWED_USERS, игнорирую", user_id)
+        return
     text = message.text.strip()
     if not text:
         return
