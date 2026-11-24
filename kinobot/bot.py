@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BufferedInputFile, CallbackQuery, FSInputFile,
-    InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    InlineKeyboardButton, InlineKeyboardMarkup, Message, ReactionTypeEmoji,
 )
 
 from . import cards
@@ -27,6 +27,7 @@ router = Router()
 # Состояние в памяти: дедупликация опубликованного и ожидающие варианты выбора.
 # При перезапуске очищается — для личного бота это приемлемо.
 POSTED_IDS: set[int] = set()
+PUBLISHED_MSG_IDS: set[int] = set()   # id постов бота в канале — чтобы не реагировать на них самих
 PENDING: dict[int, tuple[float, list[SearchHit]]] = {}
 PENDING_TTL = 600          # секунд, сколько помним варианты выбора
 MIN_INTERVAL = 1.5         # антиспам: минимальная пауза между запросами, сек
@@ -92,10 +93,7 @@ async def _resolve_photo(info: FilmInfo):
 async def _publish(info: FilmInfo) -> Optional[int]:
     """Публикует карточку в канал. Возвращает id сообщения или None."""
     text = cards.film_card_text(info)
-    markup = None
-    btn = cards.kp_button(info)
-    if btn:
-        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(**btn)]])
+    markup = cards.inline_keyboard(info)
     photo = await _resolve_photo(info)
     try:
         msg = await _client_bot.send_photo(
@@ -136,27 +134,34 @@ async def _delete_by_id(chat_id, message_id):
         pass
 
 
-async def _handle_film(message: Message, film_id: int, force: bool = False):
-    """Публикует карточку. Возвращает FilmInfo при успехе, иначе None."""
+async def _handle_film(message: Message, film_id: int, force: bool = False,
+                       notify: bool = True):
+    """Публикует карточку. Возвращает FilmInfo при успехе, иначе None.
+    notify=False — для постов в канале: ошибки не спамим в чат, только лог."""
     info = await _client.get_film(film_id)
     if not info:
-        await _reply(message, "😕 Кинопоиск ничего не нашёл по этой ссылке — возможно, страница удалена или id неверный.")
+        if notify:
+            await _reply(message, "😕 Кинопоиск ничего не нашёл по этой ссылке — возможно, страница удалена или id неверный.")
         return None
     if info.film_id in POSTED_IDS and not force:
-        # пост могли удалить из канала вручную — даём кнопку перепубликации
-        await message.answer(
-            f"↩️ «{info.name}» уже публиковался в канале — повторно не отправляю.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Опубликовать ещё раз", callback_data=f"kp:re:{info.film_id}")
-            ]]),
-        )
+        if notify:
+            # пост могли удалить из канала вручную — даём кнопку перепубликации
+            await message.answer(
+                f"↩️ «{info.name}» уже публиковался в канале — повторно не отправляю.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Опубликовать ещё раз", callback_data=f"kp:re:{info.film_id}")
+                ]]),
+            )
         return None
     try:
-        await _publish(info)
+        msg_id = await _publish(info)
     except TelegramAPIError as e:
         log.warning("Не удалось опубликовать в канал: %s", e)
-        await _reply(message, "🚫 Не смог опубликовать в канал — проверь, что бот добавлен в канал как администратор с правом публикации.")
+        if notify:
+            await _reply(message, "🚫 Не смог опубликовать в канал — проверь, что бот добавлен в канал как администратор с правом публикации.")
         return None
+    if msg_id:
+        PUBLISHED_MSG_IDS.add(msg_id)
     POSTED_IDS.add(info.film_id)
     return info
 
@@ -298,3 +303,69 @@ async def on_pick(call: CallbackQuery):
     except Exception:
         log.exception("Неожиданная ошибка в on_pick")
         await call.message.answer("⚠️ Что-то пошло не так. Попробуй ещё раз.")
+
+
+# ---------- посты в канале: реагируем на ссылки Кинопоиска ----------
+
+CHANNEL_POST_MAX_AGE = 900  # сек — игнорируем старые посты (могут накопиться при деплое)
+
+
+def _is_own_channel(chat) -> bool:
+    cid = CHANNEL_ID
+    if cid.lstrip("-").isdigit():
+        return chat.id == int(cid)
+    return (chat.username or "").lower() == cid.lstrip("@").lower()
+
+
+def _film_id_from_message(message: Message) -> Optional[int]:
+    """Ищем ссылку на Кинопоиск в тексте/подписи или в text_link-сущностях."""
+    text = message.text or message.caption or ""
+    film_id = parse_kinopoisk_link(text)
+    if film_id:
+        return film_id
+    for e in (message.entities or message.caption_entities or []):
+        if e.type == "text_link" and e.url:
+            film_id = parse_kinopoisk_link(e.url)
+            if film_id:
+                return film_id
+    return None
+
+
+async def _react(message: Message, emoji: str):
+    try:
+        await _client_bot.set_message_reaction(
+            chat_id=message.chat.id, message_id=message.message_id,
+            reaction=[ReactionTypeEmoji(emoji=emoji)],
+        )
+    except Exception:
+        pass
+
+
+@router.channel_post()
+async def on_channel_post(message: Message):
+    """В канале запостили ссылку на Кинопоиск — бот делает карточку.
+    Свои посты пропускаем по message_id, дубликаты помечаем реакцией."""
+    if not _is_own_channel(message.chat):
+        return
+    if message.message_id in PUBLISHED_MSG_IDS:
+        return
+    try:
+        if time.time() - message.date.timestamp() > CHANNEL_POST_MAX_AGE:
+            return
+    except Exception:
+        pass
+    film_id = _film_id_from_message(message)
+    if not film_id:
+        return
+    try:
+        if film_id in POSTED_IDS:
+            await _react(message, "↩️")
+            return
+        info = await _handle_film(message, film_id, notify=False)
+    except KinopoiskError as e:
+        log.warning("kinobot: channel_post, ошибка Кинопоиска: %s", e)
+        return
+    except Exception:
+        log.exception("kinobot: channel_post")
+        return
+    await _react(message, "✅" if info else "🤔")

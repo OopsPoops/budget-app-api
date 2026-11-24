@@ -1,5 +1,8 @@
 """Форматирование карточек фильма/сериала для публикации в канал."""
 from html import escape
+from typing import Optional
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .kinopoisk import FilmInfo, SearchHit, _fmt_date
 
@@ -66,8 +69,43 @@ def film_card_text(info: FilmInfo) -> str:
     return "\n".join(lines)
 
 
-def kp_button(info: FilmInfo):
-    """Inline-кнопка со ссылкой на Кинопоиск (если URL есть)."""
+# Порядок платформ «где посмотреть»: сначала Кинопоиск, потом Netflix/Apple TV,
+# остальные — в порядке получения.
+_WATCH_PRIORITY = ("кинопоиск", "kinopoisk", "netflix", "apple tv", "apple")
+_MAX_PLATFORM_BUTTONS = 6
+
+
+def _platform_key(platform: dict) -> int:
+    name = platform["platform"].lower()
+    for i, kw in enumerate(_WATCH_PRIORITY):
+        if kw in name:
+            return i
+    return len(_WATCH_PRIORITY)
+
+
+def _similar_url(info: FilmInfo) -> Optional[str]:
+    """Страница «похожие» на Кинопоиске: /film/{id}/like/ (для сериалов — /serial/{id}/like/)."""
     if not info.web_url:
         return None
-    return {"text": "🔗 Кинопоиск", "url": info.web_url}
+    return info.web_url.rstrip("/") + "/like/"
+
+
+def inline_keyboard(info: FilmInfo) -> Optional[InlineKeyboardMarkup]:
+    """Кнопки под карточкой: площадки «где посмотреть» + Кинопоиск + Похожие."""
+    rows = []
+    platforms = sorted(info.watch_platforms, key=_platform_key)
+    platforms = [p for p in platforms if p.get("url")][:_MAX_PLATFORM_BUTTONS]
+    if platforms:
+        rows.append([
+            InlineKeyboardButton(text=p["platform"], url=p["url"])
+            for p in platforms
+        ])
+    links = []
+    if info.web_url:
+        links.append(InlineKeyboardButton(text="🔗 Кинопоиск", url=info.web_url))
+    similar = _similar_url(info)
+    if similar:
+        links.append(InlineKeyboardButton(text="🎞 Похожие", url=similar))
+    if links:
+        rows.append(links)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
