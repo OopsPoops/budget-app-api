@@ -46,8 +46,12 @@ def film_card_text(info: FilmInfo) -> str:
         lines.append(f"Год выпуска: {info.year}")
     if info.countries:
         lines.append(f"Страна: {', '.join(info.countries)}")
-    if info.watch_platforms:
+    if info.watch_platforms or info.web_url:
+        # external_sources у Кинопоиска часто неполный (не всегда отдаёт сам
+        # Кинопоиск) — показываем его первым в любом случае: страница-то есть.
         names = [p["platform"] for p in sorted(info.watch_platforms, key=_platform_key)]
+        if not any("кинопоиск" in n.lower() or "kinopoisk" in n.lower() for n in names):
+            names.insert(0, "Кинопоиск")
         shown = names[:6]
         extra = f" и ещё {len(names) - 6}" if len(names) > 6 else ""
         lines.append(f"Где смотреть: {', '.join(shown)}{extra}")
