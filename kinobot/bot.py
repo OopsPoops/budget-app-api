@@ -81,22 +81,40 @@ def init_bot(bot: Bot):
     _client_bot = bot
 
 
+async def _delete_quiet(message):
+    """Удаляет сообщение best-effort. В личке бот не может удалять чужие
+    сообщения (ограничение Telegram API) — там просто молча не сработает.
+    В канале/группе, где бот админ, — удалит."""
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+
+async def _delete_by_id(chat_id, message_id):
+    try:
+        await _client_bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        pass
+
+
 async def _handle_film(message: Message, film_id: int):
+    """Публикует карточку. Возвращает FilmInfo при успехе, иначе None."""
     info = await _client.get_film(film_id)
     if not info:
         await _reply(message, "😕 Кинопоиск ничего не нашёл по этой ссылке — возможно, страница удалена или id неверный.")
-        return
+        return None
     if info.film_id in POSTED_IDS:
         await _reply(message, f"↩️ «{info.name}» уже публиковался в канале — повторно не отправляю.")
-        return
+        return None
     try:
         await _publish(info)
     except TelegramAPIError as e:
         log.warning("Не удалось опубликовать в канал: %s", e)
         await _reply(message, "🚫 Не смог опубликовать в канал — проверь, что бот добавлен в канал как администратор с правом публикации.")
-        return
+        return None
     POSTED_IDS.add(info.film_id)
-    await _reply(message, f"✅ Опубликовано в канале: {info.name}")
+    return info
 
 
 def _relevant(query: str, hit: SearchHit) -> bool:
@@ -122,9 +140,10 @@ async def _handle_search(message: Message, keyword: str):
         await _reply(message, "🔍 Ничего не нашлось. Попробуй другое название или ссылку на Кинопоиск.")
         return
     if len(hits) == 1 and _relevant(keyword, hits[0]):
-        await _handle_film(message, hits[0].film_id)
-        return
-    PENDING[message.from_user.id] = (time.monotonic(), hits)
+        return await _handle_film(message, hits[0].film_id)
+    PENDING[message.from_user.id] = (
+        time.monotonic(), hits, message.chat.id, message.message_id,
+    )
     buttons = [
         [InlineKeyboardButton(
             text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
@@ -136,6 +155,7 @@ async def _handle_search(message: Message, keyword: str):
         cards.search_list_text(hits),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
+    return None
 
 
 @router.message(CommandStart())
@@ -162,11 +182,14 @@ async def on_text(message: Message):
         await _reply(message, "⏳ Секунду, не спеши 🙂")
         return
     try:
+        posted = None
         film_id = parse_kinopoisk_link(text)
         if film_id:
-            await _handle_film(message, film_id)
+            posted = await _handle_film(message, film_id)
         else:
-            await _handle_search(message, text)
+            posted = await _handle_search(message, text)
+        if posted:
+            await _delete_quiet(message)   # запрос отработал — убираем его
     except RateLimitError:
         await _reply(message, "🚦 Кинопоиск ограничил запросы — попробуй через минуту.")
     except KinopoiskError as e:
@@ -188,14 +211,17 @@ async def on_pick(call: CallbackQuery):
         await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
         return
     idx = int(call.data.split(":", 1)[1])
-    hits = pending[1]
+    _, hits, query_chat_id, query_msg_id = pending
     if idx < 0 or idx >= len(hits):
         await call.answer("Неверный выбор", show_alert=True)
         return
     PENDING.pop(user_id, None)
     await call.answer()
     try:
-        await _handle_film(call.message, hits[idx].film_id)
+        posted = await _handle_film(call.message, hits[idx].film_id)
+        if posted:
+            await _delete_by_id(query_chat_id, query_msg_id)  # запрос пользователя
+            await _delete_quiet(call.message)                 # список вариантов
     except KinopoiskError as e:
         log.warning("Ошибка Кинопоиска: %s", e)
         await call.message.answer("⚠️ Не удалось получить данные из Кинопоиска. Попробуй позже.")
