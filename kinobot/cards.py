@@ -46,6 +46,11 @@ def film_card_text(info: FilmInfo) -> str:
         lines.append(f"Год выпуска: {info.year}")
     if info.countries:
         lines.append(f"Страна: {', '.join(info.countries)}")
+    if info.watch_platforms:
+        names = [p["platform"] for p in sorted(info.watch_platforms, key=_platform_key)]
+        shown = names[:6]
+        extra = f" и ещё {len(names) - 6}" if len(names) > 6 else ""
+        lines.append(f"Где смотреть: {', '.join(shown)}{extra}")
     if kind == "film":
         if info.premiere_date:
             lines.append(f"Дата выхода: {_fmt_date(info.premiere_date)}")
@@ -64,15 +69,12 @@ def film_card_text(info: FilmInfo) -> str:
         lines.append(f"Следующая серия: {_fmt_date(info.next_episode_date)}")
     if info.rating is not None:
         lines.append(f"Рейтинг Кинопоиска: ⭐ {info.rating:.1f}")
-    if info.web_url:
-        lines.append(f'🔗 <a href="{escape(info.web_url)}">Кинопоиск</a>')
     return "\n".join(lines)
 
 
 # Порядок платформ «где посмотреть»: сначала Кинопоиск, потом Netflix/Apple TV,
 # остальные — в порядке получения.
 _WATCH_PRIORITY = ("кинопоиск", "kinopoisk", "netflix", "apple tv", "apple")
-_MAX_PLATFORM_BUTTONS = 6
 
 
 def _platform_key(platform: dict) -> int:
@@ -91,15 +93,7 @@ def _similar_url(info: FilmInfo) -> Optional[str]:
 
 
 def inline_keyboard(info: FilmInfo) -> Optional[InlineKeyboardMarkup]:
-    """Кнопки под карточкой: площадки «где посмотреть» + Кинопоиск + Похожие."""
-    rows = []
-    platforms = sorted(info.watch_platforms, key=_platform_key)
-    platforms = [p for p in platforms if p.get("url")][:_MAX_PLATFORM_BUTTONS]
-    if platforms:
-        rows.append([
-            InlineKeyboardButton(text=p["platform"], url=p["url"])
-            for p in platforms
-        ])
+    """Кнопки под карточкой: Кинопоиск + Похожие."""
     links = []
     if info.web_url:
         links.append(InlineKeyboardButton(text="🔗 Кинопоиск", url=info.web_url))
@@ -107,5 +101,5 @@ def inline_keyboard(info: FilmInfo) -> Optional[InlineKeyboardMarkup]:
     if similar:
         links.append(InlineKeyboardButton(text="🎞 Похожие", url=similar))
     if links:
-        rows.append(links)
-    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+        return InlineKeyboardMarkup(inline_keyboard=[links])
+    return None
