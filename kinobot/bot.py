@@ -130,7 +130,7 @@ async def _handle_search(message: Message, keyword: str):
             text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
             callback_data=f"kp:{i - 1}",
         )]
-        for i, h in enumerate(hits)
+        for i, h in enumerate(hits, 1)
     ]
     await message.answer(
         cards.search_list_text(hits),
