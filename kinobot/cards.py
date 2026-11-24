@@ -12,9 +12,10 @@ def search_list_text(hits: list[SearchHit]) -> str:
     lines = ["🔎 Нашёл вариант — это то, что нужно?" if len(hits) == 1
              else "🔎 Нашёл несколько вариантов — выбери нужный:"]
     for i, h in enumerate(hits, 1):
+        alt = f" ({h.alt_name})" if h.alt_name else ""
         year = f" ({h.year})" if h.year else ""
         rating = f" ⭐{h.rating:.1f}" if h.rating else ""
-        lines.append(f"{i}. {h.name}{year}{rating}")
+        lines.append(f"{i}. {h.name}{alt}{year}{rating}")
     return "\n".join(lines)
 
 

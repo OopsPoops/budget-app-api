@@ -36,6 +36,7 @@ class RateLimitError(KinopoiskError):
 class SearchHit:
     film_id: int
     name: str
+    alt_name: Optional[str]   # оригинальное/английское название
     year: Optional[int]
     kind: str            # "film" | "serial" | "other"
     rating: Optional[float]
@@ -114,7 +115,9 @@ class KinopoiskClient:
         hits = []
         for f in films[:SEARCH_PAGE_SIZE]:
             fid = f.get("filmId")
-            name = f.get("nameRu") or f.get("nameEn")
+            name_ru = f.get("nameRu")
+            name_en = f.get("nameEn")
+            name = name_ru or name_en
             if not fid or not name:
                 continue
             try:
@@ -124,6 +127,7 @@ class KinopoiskClient:
             hits.append(SearchHit(
                 film_id=int(fid),
                 name=name,
+                alt_name=name_en if name_ru and name_en and name_en != name_ru else None,
                 year=f.get("year"),
                 kind=_kind(f.get("type"), None),
                 rating=rating,
