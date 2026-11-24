@@ -5,11 +5,13 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import aiohttp
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
-    CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+    BufferedInputFile, CallbackQuery, FSInputFile,
+    InlineKeyboardButton, InlineKeyboardMarkup, Message,
 )
 
 from . import cards
@@ -32,6 +34,9 @@ _last_request: dict[int, float] = {}
 
 _client: Optional[KinopoiskClient] = None
 NO_POSTER = Path(__file__).parent / "assets" / "no_poster.jpg"
+# Постеры меньше этого размера — почти наверняка заглушка Кинопоиска,
+# а не настоящее изображение. Размер смотрим в логах и при необходимости правим.
+MIN_POSTER_BYTES = 10 * 1024
 
 
 def init(client: KinopoiskClient):
@@ -55,6 +60,35 @@ async def _reply(message: Message, text: str):
     await message.answer(text)
 
 
+async def _fetch_poster(url: str) -> Optional[bytes]:
+    """Скачивает постер у Кинопоиска. None — не скачался."""
+    try:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.read()
+                return data or None
+    except Exception as e:
+        log.warning("Не удалось скачать постер %s: %s", url, e)
+        return None
+
+
+async def _resolve_photo(info: FilmInfo):
+    """Возвращает InputFile для send_photo: постер Кинопоиска или наша заглушка.
+    Кинопоиск иногда отдаёт URL своей серой заглушки вместо null — такие
+    картинки крошечные, отсекаем по размеру."""
+    if not info.poster_url:
+        return FSInputFile(NO_POSTER)
+    data = await _fetch_poster(info.poster_url)
+    if data and len(data) >= MIN_POSTER_BYTES:
+        return BufferedInputFile(data, filename="poster.jpg")
+    log.info("Постер подозрительный/не скачался: %s (%d байт) — берём заглушку",
+             info.poster_url, len(data or b""))
+    return FSInputFile(NO_POSTER)
+
+
 async def _publish(info: FilmInfo) -> Optional[int]:
     """Публикует карточку в канал. Возвращает id сообщения или None."""
     text = cards.film_card_text(info)
@@ -62,7 +96,7 @@ async def _publish(info: FilmInfo) -> Optional[int]:
     btn = cards.kp_button(info)
     if btn:
         markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(**btn)]])
-    photo = info.poster_url or FSInputFile(NO_POSTER)
+    photo = await _resolve_photo(info)
     try:
         msg = await _client_bot.send_photo(
             chat_id=CHANNEL_ID, photo=photo,
@@ -70,17 +104,7 @@ async def _publish(info: FilmInfo) -> Optional[int]:
         )
         return msg.message_id
     except Exception as e:
-        log.warning("Не удалось отправить постер (%s), пробуем заглушку", e)
-    if info.poster_url:
-        # постер был, но не отправился — вешаем свою заглушку
-        try:
-            msg = await _client_bot.send_photo(
-                chat_id=CHANNEL_ID, photo=FSInputFile(NO_POSTER),
-                caption=text, parse_mode="HTML", reply_markup=markup,
-            )
-            return msg.message_id
-        except Exception as e:
-            log.warning("Заглушка тоже не отправилась: %s", e)
+        log.warning("send_photo не удался (%s), шлём текст", e)
     msg = await _client_bot.send_message(
         chat_id=CHANNEL_ID, text=text, parse_mode="HTML", reply_markup=markup,
     )
