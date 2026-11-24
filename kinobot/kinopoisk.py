@@ -56,6 +56,9 @@ class FilmInfo:
     poster_url: Optional[str]
     premiere_date: Optional[date]   # дата выхода фильма
     next_episode_date: Optional[date]  # ближайшая будущая серия
+    duration_minutes: Optional[int] = None
+    seasons_count: Optional[int] = None
+    episodes_count: Optional[int] = None
     genres: list = field(default_factory=list)
     countries: list = field(default_factory=list)
     extra: dict = field(default_factory=dict)
@@ -77,6 +80,32 @@ def _parse_date(value) -> Optional[date]:
         return date.fromisoformat(str(value)[:10])
     except ValueError:
         return None
+
+
+def _to_int(value) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _film_length_minutes(value) -> Optional[int]:
+    """filmLength приходит в минутах, но на всякий случай понимаем и 'H:MM:SS'."""
+    if value is None:
+        return None
+    if isinstance(value, str) and ":" in value:
+        try:
+            nums = [int(p) for p in value.split(":")]
+        except ValueError:
+            return None
+        if len(nums) >= 3:
+            h, m, s = nums[-3], nums[-2], nums[-1]
+        elif len(nums) == 2:
+            h, m, s = nums[0], nums[1], 0
+        else:
+            return _to_int(nums[0])
+        return h * 60 + m + (1 if s >= 30 else 0)
+    return _to_int(value)
 
 
 def _fmt_date(d: Optional[date]) -> Optional[str]:
@@ -161,11 +190,15 @@ class KinopoiskClient:
             countries=[c.get("country") for c in (data.get("countries") or []) if c.get("country")],
             premiere_date=None,
             next_episode_date=None,
+            duration_minutes=_film_length_minutes(data.get("filmLength")),
         )
         if kind == "film":
             info.premiere_date = await self._premiere_date(film_id)
         elif kind == "serial":
-            info.next_episode_date = await self._next_episode_date(film_id)
+            seasons = await self._seasons(film_id)
+            info.seasons_count = len(seasons)
+            info.episodes_count = sum(len(s.get("episodes") or []) for s in seasons)
+            info.next_episode_date = self._next_episode(seasons)
         return info
 
     @staticmethod
@@ -190,12 +223,16 @@ class KinopoiskClient:
                     dates.append(parsed)
         return min(dates) if dates else None
 
-    async def _next_episode_date(self, film_id: int) -> Optional[date]:
-        """Ближайшая дата выхода серии не раньше сегодня (по Москве)."""
+    async def _seasons(self, film_id: int) -> list:
         data = await self._get(f"/api/v2.2/films/{film_id}/seasons")
+        return (data or {}).get("items") or []
+
+    @staticmethod
+    def _next_episode(seasons: list) -> Optional[date]:
+        """Ближайшая дата выхода серии не раньше сегодня (по Москве)."""
         today = datetime.now(MOSCOW).date()
         dates = []
-        for season in (data or {}).get("items") or []:
+        for season in seasons:
             for ep in season.get("episodes") or []:
                 parsed = _parse_date(ep.get("releaseDate"))
                 if parsed and parsed >= today:

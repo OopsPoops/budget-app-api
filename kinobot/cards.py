@@ -23,6 +23,15 @@ def _hashtag(text: str) -> str:
     return "#" + text.strip().lower().replace(" ", "")
 
 
+def _fmt_duration(minutes: int) -> str:
+    h, m = divmod(minutes, 60)
+    if h and m:
+        return f"{h} ч {m} мин"
+    if h:
+        return f"{h} ч"
+    return f"{m} мин"
+
+
 def film_card_text(info: FilmInfo) -> str:
     """Текст карточки. Поля без данных не показываем — ничего не выдумываем."""
     kind = info.kind if info.kind in KIND_TITLE else "film"
@@ -32,8 +41,18 @@ def film_card_text(info: FilmInfo) -> str:
     lines.append(f"<b>{escape(info.name)}{alt}</b>")
     if info.year:
         lines.append(f"Год выпуска: {info.year}")
-    if kind == "film" and info.premiere_date:
-        lines.append(f"Дата выхода: {_fmt_date(info.premiere_date)}")
+    if info.countries:
+        lines.append(f"Страна: {', '.join(info.countries)}")
+    if kind == "film":
+        if info.premiere_date:
+            lines.append(f"Дата выхода: {_fmt_date(info.premiere_date)}")
+        if info.duration_minutes:
+            lines.append(f"Длительность: {_fmt_duration(info.duration_minutes)}")
+    if kind == "serial":
+        if info.seasons_count:
+            lines.append(f"Сезонов: {info.seasons_count}")
+        if info.episodes_count:
+            lines.append(f"Серий: {info.episodes_count}")
     if info.status:
         lines.append(f"Статус: {info.status}")
     if info.next_episode_date:
