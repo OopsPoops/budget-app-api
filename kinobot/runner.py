@@ -30,9 +30,28 @@ def _build() -> tuple[Bot, Dispatcher]:
 
 
 async def _poll():
+    """Polling вручную: dp.start_polling вешает signal-хендлеры, а их нельзя
+    регистрировать вне главного потока (мы в daemon-потоке gunicorn worker'а).
+    Поэтому крутим get_updates + feed_update сами."""
     bot, dp = _build()
+    allowed = dp.resolve_used_update_types() or None
+    offset = 0
     try:
-        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        while True:
+            try:
+                updates = await bot.get_updates(
+                    offset=offset, timeout=30, allowed_updates=allowed,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # сеть/Telegram моргнул — ждём и пробуем снова
+                log.exception("get_updates failed, retry in 5s")
+                await asyncio.sleep(5)
+                continue
+            for update in updates:
+                offset = update.update_id + 1
+                await dp.feed_update(bot, update)
     finally:
         await bot.session.close()
 
