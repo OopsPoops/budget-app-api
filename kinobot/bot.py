@@ -98,14 +98,20 @@ async def _delete_by_id(chat_id, message_id):
         pass
 
 
-async def _handle_film(message: Message, film_id: int):
+async def _handle_film(message: Message, film_id: int, force: bool = False):
     """Публикует карточку. Возвращает FilmInfo при успехе, иначе None."""
     info = await _client.get_film(film_id)
     if not info:
         await _reply(message, "😕 Кинопоиск ничего не нашёл по этой ссылке — возможно, страница удалена или id неверный.")
         return None
-    if info.film_id in POSTED_IDS:
-        await _reply(message, f"↩️ «{info.name}» уже публиковался в канале — повторно не отправляю.")
+    if info.film_id in POSTED_IDS and not force:
+        # пост могли удалить из канала вручную — даём кнопку перепубликации
+        await message.answer(
+            f"↩️ «{info.name}» уже публиковался в канале — повторно не отправляю.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Опубликовать ещё раз", callback_data=f"kp:re:{info.film_id}")
+            ]]),
+        )
         return None
     try:
         await _publish(info)
@@ -198,6 +204,31 @@ async def on_text(message: Message):
     except Exception:
         log.exception("Неожиданная ошибка в on_text")
         await _reply(message, "⚠️ Что-то пошло не так. Попробуй ещё раз.")
+
+
+@router.callback_query(F.data.startswith("kp:re:"))
+async def on_repost(call: CallbackQuery):
+    """Повторная публикация фильма, который уже есть в POSTED_IDS
+    (например, пост удалили из канала вручную)."""
+    if not _allowed(call.from_user.id):
+        await call.answer()
+        return
+    try:
+        film_id = int(call.data.rsplit(":", 1)[1])
+    except ValueError:
+        await call.answer("Неверный запрос", show_alert=True)
+        return
+    await call.answer()
+    try:
+        posted = await _handle_film(call.message, film_id, force=True)
+        if posted:
+            await _delete_quiet(call.message)
+    except KinopoiskError as e:
+        log.warning("Ошибка Кинопоиска: %s", e)
+        await call.message.answer("⚠️ Не удалось получить данные из Кинопоиска. Попробуй позже.")
+    except Exception:
+        log.exception("Неожиданная ошибка в on_repost")
+        await call.message.answer("⚠️ Что-то пошло не так. Попробуй ещё раз.")
 
 
 @router.callback_query(F.data.startswith("kp:"))
