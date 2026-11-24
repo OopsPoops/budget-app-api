@@ -9,7 +9,8 @@ KIND_TAG = {"film": "Фильм", "serial": "Сериал"}
 
 
 def search_list_text(hits: list[SearchHit]) -> str:
-    lines = ["🔎 Нашёл несколько вариантов — выбери нужный:"]
+    lines = ["🔎 Нашёл вариант — это то, что нужно?" if len(hits) == 1
+             else "🔎 Нашёл несколько вариантов — выбери нужный:"]
     for i, h in enumerate(hits, 1):
         year = f" ({h.year})" if h.year else ""
         rating = f" ⭐{h.rating:.1f}" if h.rating else ""

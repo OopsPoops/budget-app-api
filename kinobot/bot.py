@@ -1,5 +1,6 @@
 """Хендлеры бота: поиск фильма/сериала и публикация карточки в канал."""
 import logging
+import re
 import time
 from typing import Optional
 
@@ -98,12 +99,29 @@ async def _handle_film(message: Message, film_id: int):
     await _reply(message, f"✅ Опубликовано в канале: {info.name}")
 
 
+def _relevant(query: str, hit: SearchHit) -> bool:
+    """Похоже ли название результата на запрос — защита от нерелевантной выдачи:
+    если единственный «результат» вообще не пересекается с запросом, публиковать
+    его сразу нельзя, пусть пользователь подтвердит кнопкой."""
+    def tokens(s):
+        return set(re.findall(r"[a-zа-я0-9]+", (s or "").lower().replace("ё", "е")))
+    q, n = tokens(query), tokens(hit.name)
+    if not q or not n:
+        return True
+    if any(len(t) >= 4 for t in q & n):
+        return True
+    qs, ns = " ".join(sorted(q)), " ".join(sorted(n))
+    return qs in ns or ns in qs
+
+
 async def _handle_search(message: Message, keyword: str):
     hits = await _client.search_films(keyword)
+    log.info("kinobot: поиск %r → %d результатов: %s", keyword, len(hits),
+             [(h.film_id, h.name) for h in hits])
     if not hits:
         await _reply(message, "🔍 Ничего не нашлось. Попробуй другое название или ссылку на Кинопоиск.")
         return
-    if len(hits) == 1:
+    if len(hits) == 1 and _relevant(keyword, hits[0]):
         await _handle_film(message, hits[0].film_id)
         return
     PENDING[message.from_user.id] = (time.monotonic(), hits)
