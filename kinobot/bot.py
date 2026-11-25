@@ -28,8 +28,10 @@ router = Router()
 # При перезапуске очищается — для личного бота это приемлемо.
 POSTED_IDS: set[int] = set()
 PUBLISHED_MSG_IDS: set[int] = set()   # id постов бота в канале — чтобы не реагировать на них самих
-# PENDING[user] = (ts, keyword, hits, page, query_chat_id, query_msg_id)
-PENDING: dict[int, tuple] = {}
+# PENDING[user] = {ts, keyword, hits, api_page, api_more, pos, chat_id, msg_id}
+# hits — все найденные варианты; pos — позиция первой показанной (окно по 5)
+PENDING: dict[int, dict] = {}
+PICKER_WINDOW = 5           # сколько вариантов видно на экране одновременно
 PENDING_TTL = 600          # секунд, сколько помним варианты выбора
 MIN_INTERVAL = 1.5         # антиспам: минимальная пауза между запросами, сек
 _last_request: dict[int, float] = {}
@@ -182,15 +184,16 @@ def _relevant(query: str, hit: SearchHit) -> bool:
     return qs in ns or ns in qs
 
 
-def _picker_markup(hits: list[SearchHit], has_more: bool) -> InlineKeyboardMarkup:
-    """Клавиатура выбора варианта + навигация. style — цветные кнопки (Bot API)."""
+def _picker_markup(window: list[SearchHit], offset: int, has_more: bool) -> InlineKeyboardMarkup:
+    """Клавиатура выбора варианта + навигация. style — цветные кнопки (Bot API).
+    offset — глобальный индекс первой показанной кнопки в hits."""
     buttons = [
         [InlineKeyboardButton(
             text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
-            callback_data=f"kp:{i - 1}",
+            callback_data=f"kp:{offset + i - 1}",
             style="primary",
         )]
-        for i, h in enumerate(hits, 1)
+        for i, h in enumerate(window, 1)
     ]
     nav = []
     if has_more:
@@ -198,6 +201,13 @@ def _picker_markup(hits: list[SearchHit], has_more: bool) -> InlineKeyboardMarku
     nav.append(InlineKeyboardButton(text="🚪 Выйти", callback_data="kpx", style="danger"))
     buttons.append(nav)
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _picker_view(p: dict) -> tuple[str, InlineKeyboardMarkup]:
+    """Текст и клавиатура для текущего окна из 5 вариантов."""
+    window = p["hits"][p["pos"]:p["pos"] + PICKER_WINDOW]
+    has_more = p["pos"] + PICKER_WINDOW < len(p["hits"]) or p["api_more"]
+    return cards.search_list_text(window), _picker_markup(window, p["pos"], has_more)
 
 
 async def _handle_search(message: Message, keyword: str):
@@ -209,13 +219,14 @@ async def _handle_search(message: Message, keyword: str):
         return
     if len(hits) == 1 and _relevant(keyword, hits[0]):
         return await _handle_film(message, hits[0].film_id)
-    PENDING[message.from_user.id] = (
-        time.monotonic(), keyword, hits, 1, message.chat.id, message.message_id,
-    )
-    await message.answer(
-        cards.search_list_text(hits),
-        reply_markup=_picker_markup(hits, has_more=len(hits) >= 5),
-    )
+    p = {
+        "ts": time.monotonic(), "keyword": keyword, "hits": hits,
+        "api_page": 1, "api_more": len(hits) >= PICKER_WINDOW,
+        "pos": 0, "chat_id": message.chat.id, "msg_id": message.message_id,
+    }
+    PENDING[message.from_user.id] = p
+    text, markup = _picker_view(p)
+    await message.answer(text, reply_markup=markup)
     return None
 
 
@@ -296,55 +307,53 @@ async def on_cancel(call: CallbackQuery):
     await call.answer()
     await _delete_quiet(call.message)          # список вариантов
     if pending:
-        await _delete_by_id(pending[4], pending[5])  # запрос пользователя
+        await _delete_by_id(pending["chat_id"], pending["msg_id"])  # запрос пользователя
 
 
 @router.callback_query(F.data == "kp:more")
 async def on_more(call: CallbackQuery):
-    """«➡️ Ещё» — подгружает следующую страницу результатов поиска."""
+    """«➡️ Ещё» — сдвигает окно на следующие 5 вариантов; при необходимости
+    подгружает следующую страницу из API. Старые варианты убираются."""
     if not _allowed(call.from_user.id):
         await call.answer()
         return
-    pending = PENDING.get(call.from_user.id)
-    if not pending or time.monotonic() - pending[0] > PENDING_TTL:
+    p = PENDING.get(call.from_user.id)
+    if not p or time.monotonic() - p["ts"] > PENDING_TTL:
         await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
         return
-    _, keyword, hits, page, _, _ = pending
-    try:
-        new_hits = await _client.search_films(keyword, page=page + 1)
-    except KinopoiskError as e:
-        log.warning("Ошибка Кинопоиска при подгрузке: %s", e)
-        await call.answer("⚠️ Не удалось загрузить ещё варианты. Попробуй позже.", show_alert=True)
-        return
-    if not new_hits:
-        # больше страниц нет — убираем кнопку «Ещё»
-        PENDING[call.from_user.id] = (pending[0], keyword, hits, page, pending[4], pending[5])
+    pos = p["pos"] + PICKER_WINDOW
+    # окно кончилось — подгружаем из API, пока не найдём новые варианты
+    # (страница может целиком состоять из дублей) или не кончатся страницы
+    for _ in range(3):
+        if pos < len(p["hits"]) or not p["api_more"]:
+            break
         try:
-            await call.message.edit_reply_markup(reply_markup=_picker_markup(hits, has_more=False))
+            new_hits = await _client.search_films(p["keyword"], page=p["api_page"] + 1)
+        except KinopoiskError as e:
+            log.warning("Ошибка Кинопоиска при подгрузке: %s", e)
+            await call.answer("⚠️ Не удалось загрузить ещё варианты. Попробуй позже.", show_alert=True)
+            return
+        p["api_page"] += 1
+        p["api_more"] = len(new_hits) >= PICKER_WINDOW
+        seen = {h.film_id for h in p["hits"]}
+        p["hits"] += [h for h in new_hits if h.film_id not in seen]
+    if pos >= len(p["hits"]):
+        p["api_more"] = False
+        await call.answer("Это всё — больше вариантов нет.")
+        try:
+            _, markup = _picker_view(p)
+            await call.message.edit_reply_markup(reply_markup=markup)
         except Exception:
             pass
-        await call.answer("Это всё — больше вариантов нет.")
         return
-    hits.extend(new_hits)
-    PENDING[call.from_user.id] = (
-        time.monotonic(), keyword, hits, page + 1, pending[4], pending[5],
-    )
-    has_more = len(new_hits) >= 5
+    p["pos"] = pos
+    p["ts"] = time.monotonic()
+    text, markup = _picker_view(p)
     try:
-        await call.message.edit_text(
-            cards.search_list_text(hits),
-            reply_markup=_picker_markup(hits, has_more=has_more),
-        )
+        await call.message.edit_text(text, reply_markup=markup)
     except Exception as e:
         log.warning("Не удалось обновить список вариантов: %s", e)
-        await call.message.answer(
-            cards.search_list_text(hits),
-            reply_markup=_picker_markup(hits, has_more=has_more),
-        )
-        PENDING[call.from_user.id] = (
-            time.monotonic(), keyword, hits, page + 1,
-            call.message.chat.id, call.message.message_id,
-        )
+        await call.message.answer(text, reply_markup=markup)
     await call.answer()
 
 
@@ -354,13 +363,12 @@ async def on_pick(call: CallbackQuery):
     if not _allowed(user_id):
         await call.answer()
         return
-    pending = PENDING.get(user_id)
-    if not pending or time.monotonic() - pending[0] > PENDING_TTL:
+    p = PENDING.get(user_id)
+    if not p or time.monotonic() - p["ts"] > PENDING_TTL:
         await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
         return
     idx = int(call.data.split(":", 1)[1])
-    _, _, hits, _, query_chat_id, query_msg_id = pending
-    if idx < 0 or idx >= len(hits):
+    if idx < 0 or idx >= len(p["hits"]):
         await call.answer("Неверный выбор", show_alert=True)
         return
     PENDING.pop(user_id, None)
@@ -368,8 +376,8 @@ async def on_pick(call: CallbackQuery):
     try:
         # выбор принят — убираем сообщение со списком в любом случае
         # (в т.ч. когда фильм уже публиковался и _handle_film вернул None)
-        await _handle_film(call.message, hits[idx].film_id)
-        await _delete_by_id(query_chat_id, query_msg_id)  # запрос пользователя
+        await _handle_film(call.message, p["hits"][idx].film_id)
+        await _delete_by_id(p["chat_id"], p["msg_id"])  # запрос пользователя
         await _delete_quiet(call.message)                 # список вариантов
     except KinopoiskError as e:
         log.warning("Ошибка Кинопоиска: %s", e)
