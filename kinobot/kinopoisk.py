@@ -137,10 +137,10 @@ class KinopoiskClient:
             raise KinopoiskError(f"Сеть: {e}") from e
 
     # ---------- поиск ----------
-    async def search_films(self, keyword: str) -> list[SearchHit]:
+    async def search_films(self, keyword: str, page: int = 1) -> list[SearchHit]:
         data = await self._get(
             "/api/v2.1/films/search-by-keyword",
-            params={"keyword": keyword, "page": 1},
+            params={"keyword": keyword, "page": page},
         )
         films = (data or {}).get("films") or []
         hits = []

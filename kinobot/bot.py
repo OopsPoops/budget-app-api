@@ -28,7 +28,8 @@ router = Router()
 # При перезапуске очищается — для личного бота это приемлемо.
 POSTED_IDS: set[int] = set()
 PUBLISHED_MSG_IDS: set[int] = set()   # id постов бота в канале — чтобы не реагировать на них самих
-PENDING: dict[int, tuple[float, list[SearchHit]]] = {}
+# PENDING[user] = (ts, keyword, hits, page, query_chat_id, query_msg_id)
+PENDING: dict[int, tuple] = {}
 PENDING_TTL = 600          # секунд, сколько помним варианты выбора
 MIN_INTERVAL = 1.5         # антиспам: минимальная пауза между запросами, сек
 _last_request: dict[int, float] = {}
@@ -181,8 +182,26 @@ def _relevant(query: str, hit: SearchHit) -> bool:
     return qs in ns or ns in qs
 
 
+def _picker_markup(hits: list[SearchHit], has_more: bool) -> InlineKeyboardMarkup:
+    """Клавиатура выбора варианта + навигация. style — цветные кнопки (Bot API)."""
+    buttons = [
+        [InlineKeyboardButton(
+            text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
+            callback_data=f"kp:{i - 1}",
+            style="primary",
+        )]
+        for i, h in enumerate(hits, 1)
+    ]
+    nav = []
+    if has_more:
+        nav.append(InlineKeyboardButton(text="➡️ Ещё", callback_data="kp:more", style="primary"))
+    nav.append(InlineKeyboardButton(text="🚪 Выйти", callback_data="kpx", style="danger"))
+    buttons.append(nav)
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
 async def _handle_search(message: Message, keyword: str):
-    hits = await _client.search_films(keyword)
+    hits = await _client.search_films(keyword, page=1)
     log.info("kinobot: поиск %r → %d результатов: %s", keyword, len(hits),
              [(h.film_id, h.name) for h in hits])
     if not hits:
@@ -191,19 +210,11 @@ async def _handle_search(message: Message, keyword: str):
     if len(hits) == 1 and _relevant(keyword, hits[0]):
         return await _handle_film(message, hits[0].film_id)
     PENDING[message.from_user.id] = (
-        time.monotonic(), hits, message.chat.id, message.message_id,
+        time.monotonic(), keyword, hits, 1, message.chat.id, message.message_id,
     )
-    buttons = [
-        [InlineKeyboardButton(
-            text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
-            callback_data=f"kp:{i - 1}",
-        )]
-        for i, h in enumerate(hits, 1)
-    ]
-    buttons.append([InlineKeyboardButton(text="🚪 Выйти", callback_data="kpx")])
     await message.answer(
         cards.search_list_text(hits),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        reply_markup=_picker_markup(hits, has_more=len(hits) >= 5),
     )
     return None
 
@@ -285,7 +296,56 @@ async def on_cancel(call: CallbackQuery):
     await call.answer()
     await _delete_quiet(call.message)          # список вариантов
     if pending:
-        await _delete_by_id(pending[2], pending[3])  # запрос пользователя
+        await _delete_by_id(pending[4], pending[5])  # запрос пользователя
+
+
+@router.callback_query(F.data == "kp:more")
+async def on_more(call: CallbackQuery):
+    """«➡️ Ещё» — подгружает следующую страницу результатов поиска."""
+    if not _allowed(call.from_user.id):
+        await call.answer()
+        return
+    pending = PENDING.get(call.from_user.id)
+    if not pending or time.monotonic() - pending[0] > PENDING_TTL:
+        await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
+        return
+    _, keyword, hits, page, _, _ = pending
+    try:
+        new_hits = await _client.search_films(keyword, page=page + 1)
+    except KinopoiskError as e:
+        log.warning("Ошибка Кинопоиска при подгрузке: %s", e)
+        await call.answer("⚠️ Не удалось загрузить ещё варианты. Попробуй позже.", show_alert=True)
+        return
+    if not new_hits:
+        # больше страниц нет — убираем кнопку «Ещё»
+        PENDING[call.from_user.id] = (pending[0], keyword, hits, page, pending[4], pending[5])
+        try:
+            await call.message.edit_reply_markup(reply_markup=_picker_markup(hits, has_more=False))
+        except Exception:
+            pass
+        await call.answer("Это всё — больше вариантов нет.")
+        return
+    hits.extend(new_hits)
+    PENDING[call.from_user.id] = (
+        time.monotonic(), keyword, hits, page + 1, pending[4], pending[5],
+    )
+    has_more = len(new_hits) >= 5
+    try:
+        await call.message.edit_text(
+            cards.search_list_text(hits),
+            reply_markup=_picker_markup(hits, has_more=has_more),
+        )
+    except Exception as e:
+        log.warning("Не удалось обновить список вариантов: %s", e)
+        await call.message.answer(
+            cards.search_list_text(hits),
+            reply_markup=_picker_markup(hits, has_more=has_more),
+        )
+        PENDING[call.from_user.id] = (
+            time.monotonic(), keyword, hits, page + 1,
+            call.message.chat.id, call.message.message_id,
+        )
+    await call.answer()
 
 
 @router.callback_query(F.data.startswith("kp:"))
@@ -299,7 +359,7 @@ async def on_pick(call: CallbackQuery):
         await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
         return
     idx = int(call.data.split(":", 1)[1])
-    _, hits, query_chat_id, query_msg_id = pending
+    _, _, hits, _, query_chat_id, query_msg_id = pending
     if idx < 0 or idx >= len(hits):
         await call.answer("Неверный выбор", show_alert=True)
         return
