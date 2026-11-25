@@ -8,6 +8,7 @@
 import asyncio
 import logging
 import threading
+import time
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -51,7 +52,11 @@ async def _poll():
                 continue
             for update in updates:
                 offset = update.update_id + 1
-                await dp.feed_update(bot, update)
+                try:
+                    await dp.feed_update(bot, update)
+                except Exception:
+                    # одно битое обновление не должно убивать весь polling
+                    log.exception("feed_update failed, update_id=%s", update.update_id)
     finally:
         await bot.session.close()
 
@@ -66,10 +71,14 @@ def start_polling_thread():
     )
 
     def run():
-        try:
-            asyncio.run(_poll())
-        except Exception:
-            log.exception("Polling бота остановлен с ошибкой")
+        # polling крутится вечно; если asyncio-цикл всё же упал —
+        # перезапускаем, иначе поток тихо умирал и бот «прилёг» до деплоя
+        while True:
+            try:
+                asyncio.run(_poll())
+            except Exception:
+                log.exception("Polling бота остановлен с ошибкой, перезапуск через 5с")
+            time.sleep(5)
 
     thread = threading.Thread(target=run, name="kinobot-polling", daemon=True)
     thread.start()
