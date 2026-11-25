@@ -917,10 +917,17 @@ class BudgetStore:
     блокировкой (_store_call), поэтому чтение и запись внутри одного метода не перебиваются
     другим запросом."""
 
+    # чтение строк кэшируется на это время — каждый запрос иначе идёт в Google Sheets API.
+    # После любой записи кэш сбрасывается (_store_call → invalidate), так что ответы
+    # на изменения всегда свежие. Ручные правки таблицы подхватываются с задержкой до TTL.
+    ROWS_TTL = 20
+
     def __init__(self, store):
         self.store = store
         self._header_ready = False
         self._basket_header_ready = False
+        self._rows_cache = None      # (monotonic_ts, rows)
+        self._basket_cache = None
 
     # ---------- низкий уровень ----------
     def _values(self):
@@ -1132,7 +1139,17 @@ class BudgetStore:
         return (self.store._sheet_ids or {}).get(BUDGET_SHEET)
 
     def read_rows(self):
-        return self._load()[1]
+        now = time.monotonic()
+        if self._rows_cache and now - self._rows_cache[0] < self.ROWS_TTL:
+            return self._rows_cache[1]
+        rows = self._load()[1]
+        self._rows_cache = (now, rows)
+        return rows
+
+    def invalidate(self):
+        """Сброс кэшей чтения — вызывается после любой записи в таблицу."""
+        self._rows_cache = None
+        self._basket_cache = None
 
     # ---------- изменения ----------
     def add_month(self, expected=None, salaries=None):
@@ -1406,7 +1423,12 @@ class BudgetStore:
         ]
 
     def read_basket(self):
-        return self._load_basket()[1]
+        now = time.monotonic()
+        if self._basket_cache and now - self._basket_cache[0] < self.ROWS_TTL:
+            return self._basket_cache[1]
+        rows = self._load_basket()[1]
+        self._basket_cache = (now, rows)
+        return rows
 
     def basket_add(self, name, qty, price, unit):
         """Новый товар добавляется в конец списка."""
@@ -1649,11 +1671,24 @@ def _get_budget_store():
         return _budget_store
 
 
+# методы BudgetStore, которые пишут в таблицу — после них кэш чтения сбрасываем
+_STORE_WRITES = {
+    "add_month", "add_item", "update_item", "delete_item",
+    "set_income", "set_done", "reorder",
+    "basket_add", "basket_update", "basket_set_qty",
+    "basket_set_bought", "basket_delete", "basket_reorder",
+}
+
+
 def _store_call(method_name, *args):
     """Все обращения к таблице идут по одному: клиент Google не рассчитан на параллельные
     вызовы, а чтение и запись внутри метода не должны перебиваться другим запросом."""
     with _store_lock:
-        return getattr(_get_budget_store(), method_name)(*args)
+        store = _get_budget_store()
+        result = getattr(store, method_name)(*args)
+        if method_name in _STORE_WRITES:
+            store.invalidate()
+        return result
 
 
 def _claim_request(request_id):
