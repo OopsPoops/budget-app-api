@@ -200,6 +200,7 @@ async def _handle_search(message: Message, keyword: str):
         )]
         for i, h in enumerate(hits, 1)
     ]
+    buttons.append([InlineKeyboardButton(text="🚪 Выйти", callback_data="kpx")])
     await message.answer(
         cards.search_list_text(hits),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
@@ -272,6 +273,19 @@ async def on_repost(call: CallbackQuery):
     except Exception:
         log.exception("Неожиданная ошибка в on_repost")
         await call.message.answer("⚠️ Что-то пошло не так. Попробуй ещё раз.")
+
+
+@router.callback_query(F.data == "kpx")
+async def on_cancel(call: CallbackQuery):
+    """Кнопка «Выйти» в списке вариантов: убираем и список, и запрос пользователя."""
+    if not _allowed(call.from_user.id):
+        await call.answer()
+        return
+    pending = PENDING.pop(call.from_user.id, None)
+    await call.answer()
+    await _delete_quiet(call.message)          # список вариантов
+    if pending:
+        await _delete_by_id(pending[2], pending[3])  # запрос пользователя
 
 
 @router.callback_query(F.data.startswith("kp:"))

@@ -76,9 +76,11 @@ def _similar_url(info: FilmInfo) -> Optional[str]:
 
 def inline_keyboard(info: FilmInfo) -> Optional[InlineKeyboardMarkup]:
     """Кнопки под карточкой: Кинопоиск + Похожие."""
+    kind = info.kind if info.kind in KIND_TITLE else "film"
     links = []
     if info.web_url:
-        links.append(InlineKeyboardButton(text="🔗 Кинопоиск", url=info.web_url))
+        links.append(InlineKeyboardButton(
+            text=f"{KIND_ICON[kind]} Кинопоиск", url=info.web_url))
     similar = _similar_url(info)
     if similar:
         links.append(InlineKeyboardButton(text="🎞 Похожие", url=similar))
