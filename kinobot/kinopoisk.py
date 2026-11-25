@@ -89,6 +89,32 @@ def _to_int(value) -> Optional[int]:
         return None
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-zа-я0-9]+", " ", (s or "").lower().replace("ё", "е")).strip()
+
+
+def _match_tier(hit_name: str, query: str) -> int:
+    """0 — название совпадает с запросом или начинается с него (по границе слова),
+    1 — все слова запроса есть в названии, 2 — остальные."""
+    n, q = _norm(hit_name), _norm(query)
+    if not q:
+        return 2
+    if n == q or n.startswith(q + " "):
+        return 0
+    q_tokens, n_tokens = set(q.split()), set(n.split())
+    if q_tokens and q_tokens <= n_tokens:
+        return 1
+    return 2
+
+
+def _merge_hits(hits: list[SearchHit], extra: list[SearchHit], keyword: str) -> list[SearchHit]:
+    """Объединяет выдачу search-by-keyword и films?keyword без дублей;
+    точные совпадения названия поднимает наверх (стабильно)."""
+    seen = {h.film_id for h in hits}
+    merged = hits + [h for h in extra if h.film_id not in seen]
+    return sorted(merged, key=lambda h: _match_tier(h.name, keyword))
+
+
 def _film_length_minutes(value) -> Optional[int]:
     """filmLength приходит в минутах, но на всякий случай понимаем и 'H:MM:SS'."""
     if value is None:
@@ -138,6 +164,16 @@ class KinopoiskClient:
 
     # ---------- поиск ----------
     async def search_films(self, keyword: str, page: int = 1) -> list[SearchHit]:
+        hits = await self._search_by_keyword(keyword, page)
+        if page == 1:
+            # второй источник: films?keyword= ищет слово буквально в названии
+            # (другой матчинг и ранжирование) — ловит нишевые тайтлы,
+            # которые search-by-keyword топит по популярности
+            extra = await self._search_by_filters(keyword)
+            hits = _merge_hits(hits, extra, keyword)
+        return hits
+
+    async def _search_by_keyword(self, keyword: str, page: int) -> list[SearchHit]:
         data = await self._get(
             "/api/v2.1/films/search-by-keyword",
             params={"keyword": keyword, "page": page},
@@ -163,6 +199,39 @@ class KinopoiskClient:
                 kind=_kind(f.get("type"), None),
                 rating=rating,
                 poster_url=f.get("posterUrlPreview") or f.get("posterUrl"),
+            ))
+        return hits
+
+    async def _search_by_filters(self, keyword: str) -> list[SearchHit]:
+        """ films?keyword= — ключевое слово в названии, сортировка по рейтингу.
+        Берём первую страницу (20 шт.) — только для расширения выдачи page=1. """
+        try:
+            data = await self._get(
+                "/api/v2.2/films",
+                params={"keyword": keyword, "order": "RATING", "page": 1},
+            )
+        except KinopoiskError as e:
+            log.info("films?keyword недоступен: %s", e)
+            return []
+        hits = []
+        for f in (data or {}).get("items") or []:
+            fid = f.get("kinopoiskId")
+            name_ru, name_en = f.get("nameRu"), f.get("nameEn")
+            name = name_ru or name_en
+            if not fid or not name:
+                continue
+            try:
+                rating = float(f.get("ratingKinopoisk"))
+            except (TypeError, ValueError):
+                rating = None
+            hits.append(SearchHit(
+                film_id=int(fid),
+                name=name,
+                alt_name=name_en if name_ru and name_en and name_en != name_ru else None,
+                year=f.get("year"),
+                kind=_kind(f.get("type"), None),
+                rating=rating,
+                poster_url=f.get("posterUrl"),
             ))
         return hits
 
