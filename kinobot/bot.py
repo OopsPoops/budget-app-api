@@ -189,7 +189,7 @@ def _picker_markup(window: list[SearchHit], offset: int, has_more: bool) -> Inli
     offset — глобальный индекс первой показанной кнопки в hits."""
     buttons = [
         [InlineKeyboardButton(
-            text=f"{i}. {h.name}" + (f" ({h.year})" if h.year else ""),
+            text=f"{offset + i}. {h.name}" + (f" ({h.year})" if h.year else ""),
             callback_data=f"kp:{offset + i - 1}",
             style="primary",
         )]
@@ -207,7 +207,7 @@ def _picker_view(p: dict) -> tuple[str, InlineKeyboardMarkup]:
     """Текст и клавиатура для текущего окна из 5 вариантов."""
     window = p["hits"][p["pos"]:p["pos"] + PICKER_WINDOW]
     has_more = p["pos"] + PICKER_WINDOW < len(p["hits"]) or p["api_more"]
-    return cards.search_list_text(window), _picker_markup(window, p["pos"], has_more)
+    return cards.search_list_text(window, start=p["pos"] + 1), _picker_markup(window, p["pos"], has_more)
 
 
 async def _handle_search(message: Message, keyword: str):

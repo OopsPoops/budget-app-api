@@ -11,10 +11,10 @@ KIND_ICON = {"film": "🎬", "serial": "📺"}
 KIND_TAG = {"film": "Фильм", "serial": "Сериал"}
 
 
-def search_list_text(hits: list[SearchHit]) -> str:
+def search_list_text(hits: list[SearchHit], start: int = 1) -> str:
     lines = ["🔎 Нашёл вариант — это то, что нужно?" if len(hits) == 1
              else "🔎 Нашёл несколько:"]
-    for i, h in enumerate(hits, 1):
+    for i, h in enumerate(hits, start):
         alt = f" ({h.alt_name})" if h.alt_name else ""
         year = f" ({h.year})" if h.year else ""
         rating = f" ⭐{h.rating:.1f}" if h.rating else ""
