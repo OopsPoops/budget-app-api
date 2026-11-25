@@ -12,9 +12,10 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BufferedInputFile, CallbackQuery, FSInputFile,
     InlineKeyboardButton, InlineKeyboardMarkup, Message, ReactionTypeEmoji,
+    WidgetQuery,
 )
 
-from . import cards
+from . import cards, widget
 from .config import ALLOWED_USERS, CHANNEL_ID
 from .kinopoisk import (
     FilmInfo, KinopoiskClient, KinopoiskError, RateLimitError,
@@ -31,7 +32,7 @@ PUBLISHED_MSG_IDS: set[int] = set()   # id постов бота в канале
 # PENDING[user] = {ts, keyword, hits, api_page, api_more, pos, chat_id, msg_id}
 # hits — все найденные варианты; pos — позиция первой показанной (окно по 5)
 PENDING: dict[int, dict] = {}
-PICKER_WINDOW = 5           # сколько вариантов видно на экране одновременно
+PICKER_WINDOW = widget.WINDOW   # сколько вариантов видно на экране одновременно
 PENDING_TTL = 600          # секунд, сколько помним варианты выбора
 MIN_INTERVAL = 1.5         # антиспам: минимальная пауза между запросами, сек
 _last_request: dict[int, float] = {}
@@ -225,8 +226,21 @@ async def _handle_search(message: Message, keyword: str):
         "pos": 0, "chat_id": message.chat.id, "msg_id": message.message_id,
     }
     PENDING[message.from_user.id] = p
-    text, markup = _picker_view(p)
-    await message.answer(text, reply_markup=markup)
+    try:
+        sent = await _client_bot.send_widget(
+            chat_id=message.chat.id,
+            html=widget.PICKER_HTML,
+            chat_data=widget.widget_data(p),
+            allow_queries=True,
+            caption="Выбери вариант — карточка уйдёт в канал 👇",
+        )
+        # id сообщения виджета — чтобы «Ещё»/тапы старого виджета не трогали новый поиск
+        p["wmsg"] = sent.message_id
+    except Exception as e:
+        # виджеты поддерживают не все клиенты — откатываемся на список кнопок
+        log.warning("send_widget не удался (%s) — отправляю список кнопками", e)
+        text, markup = _picker_view(p)
+        await message.answer(text, reply_markup=markup)
     return None
 
 
@@ -310,6 +324,21 @@ async def on_cancel(call: CallbackQuery):
         await _delete_by_id(pending["chat_id"], pending["msg_id"])  # запрос пользователя
 
 
+async def _fill_window(p: dict, pos: int) -> bool:
+    """Догружает страницы API, пока pos не окажется внутри hits
+    (страница может целиком состоять из дублей). True — окно можно показать,
+    False — вариантов больше нет."""
+    for _ in range(3):
+        if pos < len(p["hits"]) or not p["api_more"]:
+            return pos < len(p["hits"])
+        new_hits = await _client.search_films(p["keyword"], page=p["api_page"] + 1)
+        p["api_page"] += 1
+        p["api_more"] = len(new_hits) >= PICKER_WINDOW
+        seen = {h.film_id for h in p["hits"]}
+        p["hits"] += [h for h in new_hits if h.film_id not in seen]
+    return pos < len(p["hits"])
+
+
 @router.callback_query(F.data == "kp:more")
 async def on_more(call: CallbackQuery):
     """«➡️ Ещё» — сдвигает окно на следующие 5 вариантов; при необходимости
@@ -322,22 +351,13 @@ async def on_more(call: CallbackQuery):
         await call.answer("Варианты устарели — отправь запрос ещё раз.", show_alert=True)
         return
     pos = p["pos"] + PICKER_WINDOW
-    # окно кончилось — подгружаем из API, пока не найдём новые варианты
-    # (страница может целиком состоять из дублей) или не кончатся страницы
-    for _ in range(3):
-        if pos < len(p["hits"]) or not p["api_more"]:
-            break
-        try:
-            new_hits = await _client.search_films(p["keyword"], page=p["api_page"] + 1)
-        except KinopoiskError as e:
-            log.warning("Ошибка Кинопоиска при подгрузке: %s", e)
-            await call.answer("⚠️ Не удалось загрузить ещё варианты. Попробуй позже.", show_alert=True)
-            return
-        p["api_page"] += 1
-        p["api_more"] = len(new_hits) >= PICKER_WINDOW
-        seen = {h.film_id for h in p["hits"]}
-        p["hits"] += [h for h in new_hits if h.film_id not in seen]
-    if pos >= len(p["hits"]):
+    try:
+        ok = await _fill_window(p, pos)
+    except KinopoiskError as e:
+        log.warning("Ошибка Кинопоиска при подгрузке: %s", e)
+        await call.answer("⚠️ Не удалось загрузить ещё варианты. Попробуй позже.", show_alert=True)
+        return
+    if not ok:
         p["api_more"] = False
         await call.answer("Это всё — больше вариантов нет.")
         try:
@@ -451,3 +471,99 @@ async def on_channel_post(message: Message):
         log.exception("kinobot: channel_post")
         return
     await _react(message, "✅" if info else "🤔")
+
+
+# ---------- виджет-выбор в личке (Bot API 10.4) ----------
+
+async def _edit_widget(query: WidgetQuery, chat_data: str):
+    """Обновляет состояние виджета — он перерисуется по chatDataChanged."""
+    try:
+        await _client_bot.edit_message_widget_data(
+            chat_id=query.chat.id, message_id=query.message_id,
+            chat_data=chat_data,
+        )
+    except Exception as e:
+        log.warning("edit_message_widget_data не удался: %s", e)
+
+
+@router.widget_query()
+async def on_widget_query(query: WidgetQuery):
+    """Запросы из виджета-карусели: 'more' — следующее окно вариантов,
+    'pick:<film_id>' — публикуем карточку в канал."""
+    user_id = query.from_user.id
+    if not _allowed(user_id):
+        await query.answer()
+        return
+    if not query.chat or query.message_id is None:
+        await query.answer()
+        return
+    data = query.data or ""
+    p = PENDING.get(user_id)
+
+    if data == "more":
+        # «Ещё» работает только для актуального поиска этого виджета
+        if not p or p.get("wmsg") != query.message_id \
+                or time.monotonic() - p["ts"] > PENDING_TTL:
+            await query.answer("Варианты устарели — отправь запрос ещё раз.")
+            return
+        pos = p["pos"] + PICKER_WINDOW
+        try:
+            ok = await _fill_window(p, pos)
+        except KinopoiskError as e:
+            log.warning("Ошибка Кинопоиска при подгрузке (widget): %s", e)
+            await query.answer("⚠️ Не удалось загрузить ещё варианты.")
+            return
+        if not ok:
+            p["api_more"] = False
+            await query.answer("Это всё — больше вариантов нет.")
+            await _edit_widget(query, widget.widget_data(p))
+            return
+        p["pos"] = pos
+        p["ts"] = time.monotonic()
+        await _edit_widget(query, widget.widget_data(p))
+        await query.answer()
+        return
+
+    if data.startswith("pick:"):
+        try:
+            film_id = int(data.split(":", 1)[1])
+        except ValueError:
+            await query.answer("Неверный запрос")
+            return
+        # p привязываем к этому виджету: при нескольких поисках PENDING хранит
+        # только последний, а chat_data виджета самодостаточна (film_id в запросе)
+        pw = p if (p and p.get("wmsg") == query.message_id) else None
+        # Отвечаем сразу: публикация (постер + карточка) может не влезть в 15 сек.
+        # Результат виджет покажет по новой chat_data.
+        await query.answer()
+        try:
+            info = await _client.get_film(film_id)
+        except KinopoiskError as e:
+            log.warning("Ошибка Кинопоиска (widget pick): %s", e)
+            await _edit_widget(query, widget.widget_data(pw, err="⚠️ Кинопоиск недоступен — попробуй позже"))
+            return
+        except Exception:
+            log.exception("widget pick: get_film")
+            await _edit_widget(query, widget.widget_data(pw, err="⚠️ Что-то пошло не так"))
+            return
+        if not info:
+            await _edit_widget(query, widget.widget_data(pw, err="Фильм не найден на Кинопоиске"))
+            return
+        if info.film_id in POSTED_IDS:
+            await _edit_widget(query, widget.widget_data(pw, err="↩️ Уже публиковался в канале"))
+            return
+        try:
+            msg_id = await _publish(info)
+        except TelegramAPIError as e:
+            log.warning("Не удалось опубликовать в канал (widget): %s", e)
+            await _edit_widget(query, widget.widget_data(pw, err="🚫 Не смог опубликовать в канал"))
+            return
+        if pw is not None and PENDING.get(user_id) is p:
+            PENDING.pop(user_id, None)
+        if msg_id:
+            PUBLISHED_MSG_IDS.add(msg_id)
+        POSTED_IDS.add(info.film_id)
+        await _edit_widget(query, widget.widget_data(p, done=info.name))
+        return
+
+    await query.answer()
