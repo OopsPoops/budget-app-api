@@ -109,14 +109,13 @@ def inline_keyboard(info: FilmInfo) -> Optional[InlineKeyboardMarkup]:
 
 def _rich_links(info: FilmInfo) -> list[tuple[str, str]]:
     """[(подпись, url)] — кнопки Кинопоиск/Похожие, общие для inline и rich."""
-    kind = info.kind if info.kind in KIND_TITLE else "film"
     links = []
     url = _web_url(info)
     if url:
-        links.append((f"{KIND_ICON[kind]} Кинопоиск", url))
+        links.append(("Кинопоиск", url))
     similar = _similar_url(info)
     if similar:
-        links.append(("🎞 Похожие", similar))
+        links.append(("Похожие", similar))
     return links
 
 
