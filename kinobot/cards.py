@@ -67,20 +67,32 @@ def film_card_text(info: FilmInfo) -> str:
     return "\n".join(lines)
 
 
+def _web_url(info: FilmInfo) -> Optional[str]:
+    """Ссылка на карточку Кинопоиска: из API, а если его нет — собираем из film_id."""
+    if info.web_url:
+        return info.web_url
+    if info.film_id:
+        section = "serial" if info.kind == "serial" else "film"
+        return f"https://www.kinopoisk.ru/{section}/{info.film_id}/"
+    return None
+
+
 def _similar_url(info: FilmInfo) -> Optional[str]:
     """Страница «похожие» на Кинопоиске: /film/{id}/like/ (для сериалов — /serial/{id}/like/)."""
-    if not info.web_url:
+    url = _web_url(info)
+    if not url:
         return None
-    return info.web_url.rstrip("/") + "/like/"
+    return url.rstrip("/") + "/like/"
 
 
 def inline_keyboard(info: FilmInfo) -> Optional[InlineKeyboardMarkup]:
-    """Кнопки под карточкой: Кинопоиск + Похожие."""
+    """Кнопки под карточкой: Кинопоиск + Похожие — в один ряд."""
     kind = info.kind if info.kind in KIND_TITLE else "film"
     links = []
-    if info.web_url:
+    url = _web_url(info)
+    if url:
         links.append(InlineKeyboardButton(
-            text=f"{KIND_ICON[kind]} Кинопоиск", url=info.web_url, style="danger"))
+            text=f"{KIND_ICON[kind]} Кинопоиск", url=url, style="danger"))
     similar = _similar_url(info)
     if similar:
         links.append(InlineKeyboardButton(text="🎞 Похожие", url=similar, style="success"))
