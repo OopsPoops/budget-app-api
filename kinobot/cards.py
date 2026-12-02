@@ -117,31 +117,3 @@ def _rich_links(info: FilmInfo) -> list[tuple[str, str]]:
     if similar:
         links.append(("Похожие", similar))
     return links
-
-
-def rich_message(info: FilmInfo, photo):
-    """Rich-сообщение (Bot API 10.3+): постер + текст + кнопки внутри поста.
-    photo — результат _resolve_photo (InputFile). Возвращает InputRichMessage
-    или None, если aiogram слишком старый."""
-    try:
-        from aiogram.types import (
-            InputMediaPhoto, InputRichBlockButtons, InputRichBlockParagraph,
-            InputRichBlockPhoto, InputRichMessage, RichMessageButton,
-            RichTextBold,
-        )
-    except ImportError:
-        return None
-    blocks = [InputRichBlockPhoto(photo=InputMediaPhoto(media=photo))]
-    for text, bold in _card_lines(info):
-        content = RichTextBold(text=text) if bold else text
-        blocks.append(InputRichBlockParagraph(text=content))
-    links = _rich_links(info)
-    if links:
-        buttons = [
-            RichMessageButton(
-                text=label, url=url,
-                style="danger" if i == 0 else "success")
-            for i, (label, url) in enumerate(links)
-        ]
-        blocks.append(InputRichBlockButtons(buttons=buttons, align="center"))
-    return InputRichMessage(blocks=blocks)

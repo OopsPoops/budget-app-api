@@ -96,19 +96,9 @@ async def _resolve_photo(info: FilmInfo):
 
 async def _publish(info: FilmInfo) -> Optional[int]:
     """Публикует карточку в канал. Возвращает id сообщения или None."""
-    photo = await _resolve_photo(info)
-    # Сначала пробуем rich-сообщение: постер + текст + кнопки внутри поста (Bot API 10.3+)
-    rich = cards.rich_message(info, photo)
-    if rich is not None:
-        try:
-            msg = await _client_bot.send_rich_message(
-                chat_id=CHANNEL_ID, rich_message=rich,
-            )
-            return msg.message_id
-        except Exception as e:
-            log.warning("sendRichMessage не удался (%s) — обычный пост", e)
     text = cards.film_card_text(info)
     markup = cards.inline_keyboard(info)
+    photo = await _resolve_photo(info)
     try:
         msg = await _client_bot.send_photo(
             chat_id=CHANNEL_ID, photo=photo,
