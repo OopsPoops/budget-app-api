@@ -56,6 +56,7 @@ class FilmInfo:
     poster_url: Optional[str]
     premiere_date: Optional[date]   # дата выхода фильма
     next_episode_date: Optional[date]  # ближайшая будущая серия
+    premiere_year_only: bool = False  # True — Кинопоиск знает только год (дата-заглушка 01.01)
     duration_minutes: Optional[int] = None
     seasons_count: Optional[int] = None
     episodes_count: Optional[int] = None
@@ -263,6 +264,13 @@ class KinopoiskClient:
         )
         if kind == "film":
             info.premiere_date = await self._premiere_date(film_id)
+            # у неизданных фильмов Кинопоиск отдаёт дату-заглушку 01.01.YYYY —
+            # точный день неизвестен, показываем только год
+            year = _to_int(data.get("year"))
+            if (info.premiere_date and info.premiere_date.month == 1
+                    and info.premiere_date.day == 1
+                    and (year is None or info.premiere_date.year == year)):
+                info.premiere_year_only = True
         elif kind == "serial":
             seasons = await self._seasons(film_id)
             info.seasons_count = len(seasons)

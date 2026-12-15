@@ -20,7 +20,12 @@ def _card_lines(info: FilmInfo) -> list[tuple[str, bool]]:
         lines.append((f"Страна: {', '.join(info.countries)}", False))
     if kind == "film":
         if info.premiere_date:
-            lines.append((f"Дата выхода: {_fmt_date(info.premiere_date)}", False))
+            if info.premiere_year_only:
+                # известен только год — не дублируем «Год выпуска», если он тот же
+                if info.premiere_date.year != info.year:
+                    lines.append((f"Дата выхода: {info.premiere_date.year}", False))
+            else:
+                lines.append((f"Дата выхода: {_fmt_date(info.premiere_date)}", False))
         if info.duration_minutes:
             lines.append((f"Длительность: {_fmt_duration(info.duration_minutes)}", False))
     if kind == "serial":
