@@ -41,6 +41,7 @@ class SearchHit:
     kind: str            # "film" | "serial" | "other"
     rating: Optional[float]
     poster_url: Optional[str]
+    name_ru: Optional[str] = None   # русское название как пришло из API (может отсутствовать)
 
 
 @dataclass
@@ -110,9 +111,26 @@ def _match_tier(hit_name: str, query: str) -> int:
 
 def _merge_hits(hits: list[SearchHit], extra: list[SearchHit], keyword: str) -> list[SearchHit]:
     """Объединяет выдачу search-by-keyword и films?keyword без дублей;
-    точные совпадения названия поднимает наверх (стабильно)."""
-    seen = {h.film_id for h in hits}
-    merged = hits + [h for h in extra if h.film_id not in seen]
+    точные совпадения названия поднимает наверх (стабильно).
+    Дубли по film_id сливаем, а не отбрасываем: у одного источника может
+    быть русское название/постер, у другого — рейтинг, берём всё вместе."""
+    merged = list(hits)
+    by_id = {h.film_id: h for h in merged}
+    for h in extra:
+        cur = by_id.get(h.film_id)
+        if cur is None:
+            by_id[h.film_id] = h
+            merged.append(h)
+            continue
+        if not cur.poster_url and h.poster_url:
+            cur.poster_url = h.poster_url
+        if cur.rating is None and h.rating is not None:
+            cur.rating = h.rating
+        # русское название приоритетнее оригинального/английского
+        if cur.name_ru is None and h.name_ru:
+            cur.name_ru = h.name_ru
+            cur.name = h.name_ru
+            cur.alt_name = h.alt_name or cur.alt_name
     return sorted(merged, key=lambda h: _match_tier(h.name, keyword))
 
 
@@ -200,6 +218,7 @@ class KinopoiskClient:
                 kind=_kind(f.get("type"), None),
                 rating=rating,
                 poster_url=f.get("posterUrlPreview") or f.get("posterUrl"),
+                name_ru=name_ru,
             ))
         return hits
 
@@ -233,6 +252,7 @@ class KinopoiskClient:
                 kind=_kind(f.get("type"), None),
                 rating=rating,
                 poster_url=f.get("posterUrl"),
+                name_ru=name_ru,
             ))
         return hits
 
