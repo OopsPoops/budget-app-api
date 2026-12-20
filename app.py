@@ -1213,7 +1213,7 @@ class BudgetStore:
         self._insert_after(sheet_id, last_row, row_count, _values_for_sheet(_next_id(rows), new_row))
         return pay_date.isoformat()
 
-    def update_item(self, item_id, name, amount, permanent):
+    def update_item(self, item_id, name, amount, permanent, pay_date=None):
         _, rows, _ = self._load(write=True)
         row = self._active_item(rows, item_id)
         data = [{"range": f"'{BUDGET_SHEET}'!D{row['row']}", "values": [[name]]}]
@@ -1233,32 +1233,56 @@ class BudgetStore:
                 {"range": f"'{BUDGET_SHEET}'!F{row['row']}", "values": [[amount]]},
                 {"range": f"'{BUDGET_SHEET}'!{ZERO_COLUMN}{row['row']}", "values": [[0]]},
             ]
+        moved_to = None
+        if pay_date is not None and pay_date != row["date"]:
+            # перенос статьи (вместе с подстатьями) в другую зарплату:
+            # дата + зарплата/доп.доход целевого периода, как при создании записи
+            group = self._active_period(rows, pay_date)
+            salary = _period_salary(group)
+            extra = _period_extra(group)
+            serial = (pay_date - SHEETS_EPOCH).days
+            for item in self._item_block(rows, row):
+                number = item["row"]
+                data += [
+                    {"range": f"'{BUDGET_SHEET}'!B{number}", "values": [[serial]]},
+                    {"range": f"'{BUDGET_SHEET}'!C{number}", "values": [[salary]]},
+                    {"range": f"'{BUDGET_SHEET}'!{EXTRA_COLUMN}{number}", "values": [[extra]]},
+                ]
+            moved_to = pay_date
         self._write(data)
-        return row["date"].isoformat()
+        return (moved_to or row["date"]).isoformat()
+
+    @staticmethod
+    def _item_block(rows, row):
+        """Статья целиком: она сама + её подстатьи (level 2) в том же периоде.
+        Для подстатьи блок — только она сама."""
+        if row.get("level", 1) > 1:
+            return [row]
+        period_rows = sorted(
+            (other for other in rows
+             if other["date"] == row["date"] and not other["deleted"] and other["name"]),
+            key=lambda other: other["row"]
+        )
+        block = [row]
+        seen = False
+        for other in period_rows:
+            if other["row"] == row["row"]:
+                seen = True
+                continue
+            if not seen:
+                continue
+            if other.get("level", 1) == 2:
+                block.append(other)
+            else:
+                break
+        return block
 
     def delete_item(self, item_id):
         """Мягкое удаление: delete_flg = 1, строка остаётся в таблице.
         Удаление статьи удаляет и её подстатьи (уровень 2 под ней в том же периоде)."""
         sheet_id, rows, row_count = self._load(write=True)
         row = self._active_item(rows, item_id)
-        block = [row]
-        if row.get("level",1) <= 1:
-            period_rows = sorted(
-                (other for other in rows
-                 if other["date"] == row["date"] and not other["deleted"] and other["name"]),
-                key=lambda other: other["row"]
-            )
-            seen = False
-            for other in period_rows:
-                if other["row"] == row["row"]:
-                    seen = True
-                    continue
-                if not seen:
-                    continue
-                if other.get("level",1) == 2:
-                    block.append(other)
-                else:
-                    break
+        block = self._item_block(rows, row)
         block_ids = {item["id"] for item in block}
         others = [
             other for other in rows
@@ -1792,12 +1816,14 @@ def budget_item_add():
 def budget_item_update():
     def apply(data):
         permanent = data.get("permanent")
+        pay_date_raw = data.get("pay_date")
         return _store_call(
             "update_item",
             parse_item_id(data.get("id")),
             parse_name(data.get("name")),
             parse_amount(data.get("amount"), "Сумма расхода"),
-            None if permanent is None else parse_permanent(permanent)
+            None if permanent is None else parse_permanent(permanent),
+            None if pay_date_raw in (None, "") else parse_iso_date(pay_date_raw, "Дата зарплаты")
         )
     return _budget_mutation(apply)
 
