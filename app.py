@@ -14,7 +14,7 @@ from functools import wraps
 
 try:
     import resource
-except ImportError:                      # Windows 
+except ImportError:                      # Windows
     resource = None
 
 from flask import Flask, jsonify, request, session
