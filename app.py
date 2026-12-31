@@ -1529,6 +1529,97 @@ class BudgetStore:
         ])
         return True
 
+    def basket_apply(self, ops):
+        """Пачка операций корзины за один запрос: одно чтение листа, все правки
+        собираются и уходят одним batchUpdate. Быстрые правки с клиента (отметки
+        «куплено», количество) копятся и применяются разом — меньше обращений к
+        Google Sheets и меньше шансов упереться в таймаут запроса.
+        Операции над уже удалёнными/несуществующими товарами пропускаются:
+        свежий список в ответе всё равно выравнивает состояние."""
+        if not isinstance(ops, list) or not ops or len(ops) > 100:
+            raise BudgetError("Некорректный запрос")
+        sheet_id, rows, row_count = self._load_basket(write=True)
+        by_id = {row["id"]: row for row in rows
+                 if not row["deleted"] and row["name"]}
+        writes = []
+        added = []
+        next_row = row_count
+        max_id = max((row["id"] for row in rows), default=0)
+        for op in ops:
+            if not isinstance(op, dict):
+                continue
+            kind = op.get("op")
+            if kind == "add":
+                # разбор упадёт с BudgetError — битая операция роняет весь пакет
+                name = parse_name(op.get("name"))
+                qty = parse_qty(op.get("qty"))
+                price = parse_amount(op.get("price"), "Цена")
+                unit = parse_unit(op.get("unit"))
+                max_id += 1
+                new_row = {"id": max_id, "name": name, "qty": qty, "price": price,
+                           "unit": unit, "bought": False, "deleted": False,
+                           "row": next_row}
+                added.append(new_row)
+                by_id[max_id] = new_row
+                self._insert_rows(
+                    sheet_id, next_row, next_row,
+                    [self._basket_values(max_id, new_row)], False, date_col=None
+                )
+                next_row += 1
+                continue
+            if kind == "reorder":
+                ids = parse_ids(op.get("ids"))
+                items = sorted(by_id.values(), key=lambda r: r["row"])
+                if len(set(ids)) != len(ids) or set(ids) != {r["id"] for r in items}:
+                    continue                    # состав списка изменился — пропускаем
+                if [r["id"] for r in items] == ids:
+                    continue
+                writes.extend({
+                    "range": f"'{BASKET_SHEET}'!A{slot['row']}:{BASKET_LAST}{slot['row']}",
+                    "values": [self._basket_values(item_id, by_id[item_id])]
+                } for slot, item_id in zip(items, ids))
+                continue
+            item_id = op.get("id")
+            row = by_id.get(item_id) if isinstance(item_id, int) and not isinstance(item_id, bool) else None
+            if row is None:
+                continue                        # товара нет или он уже удалён
+            if kind == "bought":
+                bought = op.get("bought")
+                if not isinstance(bought, bool):
+                    raise BudgetError("Отметка «куплено»: нужно true или false")
+                writes.append({
+                    "range": f"'{BASKET_SHEET}'!{BOUGHT_COLUMN}{row['row']}",
+                    "values": [[1 if bought else 0]]
+                })
+                row["bought"] = bought
+            elif kind == "qty":
+                qty = parse_qty(op.get("qty"))
+                writes.append({
+                    "range": f"'{BASKET_SHEET}'!C{row['row']}", "values": [[qty]]
+                })
+                row["qty"] = qty
+            elif kind == "update":
+                name = parse_name(op.get("name"))
+                qty = parse_qty(op.get("qty"))
+                price = parse_amount(op.get("price"), "Цена")
+                unit = parse_unit(op.get("unit"))
+                writes.extend([
+                    {"range": f"'{BASKET_SHEET}'!B{row['row']}:D{row['row']}",
+                     "values": [[name, qty, price]]},
+                    {"range": f"'{BASKET_SHEET}'!{UNIT_COLUMN}{row['row']}",
+                     "values": [[unit]]},
+                ])
+                row.update({"name": name, "qty": qty, "price": price, "unit": unit})
+            elif kind == "delete":
+                writes.append({
+                    "range": f"'{BASKET_SHEET}'!{BASKET_DELETE_COLUMN}{row['row']}",
+                    "values": [[1]]
+                })
+                row["deleted"] = True
+                by_id.pop(item_id, None)
+        self._write(writes)
+        return True
+
 
 # ======================= Статистика сервера =======================
 # Метрики живут в памяти процесса: при нескольких воркерах gunicorn у каждого свой счётчик
@@ -1702,7 +1793,7 @@ _STORE_WRITES = {
     "add_month", "add_item", "update_item", "delete_item",
     "set_income", "set_done", "reorder",
     "basket_add", "basket_update", "basket_set_qty",
-    "basket_set_bought", "basket_delete", "basket_reorder",
+    "basket_set_bought", "basket_delete", "basket_reorder", "basket_apply",
 }
 
 
@@ -1963,6 +2054,26 @@ def basket_item_delete():
     def apply(data):
         return _store_call("basket_delete", parse_item_id(data.get("id")))
     return _basket_mutation(apply)
+
+
+@app.route("/api/basket/batch", methods=["POST", "OPTIONS"])
+@_login_required
+def basket_batch():
+    """Пачка операций корзины одним запросом: клиент копит быстрые правки
+    (отметки, количество) и отправляет их разом."""
+    data = _request_data()
+    ops = data.get("ops")
+    if not isinstance(ops, list) or not ops or len(ops) > 100:
+        raise BudgetError("Некорректный запрос")
+    request_id = parse_request_id(data.get("request_id"))
+    if not _claim_request(request_id):
+        return _basket_response({"duplicate": True})
+    try:
+        _store_call("basket_apply", ops)
+    except Exception:
+        _release_request(request_id)
+        raise
+    return _basket_response()
 
 
 @app.route("/api/basket/reorder", methods=["POST", "OPTIONS"])
